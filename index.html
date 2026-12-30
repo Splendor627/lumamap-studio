@@ -3,12 +3,12 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>LumaMap — Auto-Projection Mapping &amp; Rave Visual Studio</title>
-  <meta name="description" content="Point-and-shoot Gray-code structured-light auto projection mapping studio with GoPro camera support, live BPM visual recommendations, and 60 FPS rave shaders." />
+  <title>LumaMap — Multi-Projector Auto-Mapping &amp; Rave Studio</title>
+  <meta name="description" content="Point-and-shoot multi-projector (1–4) Gray-code structured-light auto projection mapping studio with GoPro camera support, automatic overlap edge-blending, and 60 FPS rave visuals." />
   <link rel="stylesheet" href="styles.css" />
 </head>
 <body>
-  <!-- Fullscreen HDMI Projector Window Mode (?mode=projector) -->
+  <!-- Fullscreen HDMI Projector Window Mode (?mode=projector&id=1..4 or ?mode=projector&layout=2x2) -->
   <div id="projectorFullscreen">
     <canvas id="projectorOutputCanvas" width="1280" height="720"></canvas>
     <div id="projectorHint" class="projector-hint">
@@ -23,7 +23,7 @@
         <div class="brand-mark">LM</div>
         <div>
           <h1>LumaMap Studio</h1>
-          <div class="brand-sub">Point-and-Shoot Structured Light &bull; MacBook + GoPro</div>
+          <div class="brand-sub">Multi-Projector Structured Light &bull; MacBook + GoPro</div>
         </div>
       </div>
 
@@ -38,91 +38,119 @@
           <span id="bpmReadout">132 BPM</span>
         </div>
 
+        <select id="projectorCountSelect" title="Number of simultaneous projectors">
+          <option value="1">1 Projector (Single)</option>
+          <option value="2" selected>2 Projectors (Dual Wide)</option>
+          <option value="3">3 Projectors (Wrap)</option>
+          <option value="4">4 Projectors (Full Stage)</option>
+        </select>
+
         <select id="cameraSourceSelect" title="Select Camera Input">
-          <option value="simulator">Camera: Simulated 3D Rave Room</option>
+          <option value="simulator">Camera: Simulated 3D Room</option>
           <option value="webcam">Camera: GoPro / Mac Webcam</option>
         </select>
 
-        <button id="openProjectorBtn" title="Opens a clean synced window to drag onto your HDMI projector">
-          Open Projector Window
+        <button id="scanSpaceBtn" class="btn-primary" title="Sequentially scan all active projectors with one GoPro (Shortcut: S)">
+          Scan All Projectors
         </button>
 
-        <button id="scanSpaceBtn" class="btn-primary" title="Project Gray-code patterns and auto-map the room (Shortcut: S)">
-          Scan Space (3s)
-        </button>
-
-        <button id="blackoutBtn" class="btn-danger" title="Instant projector blackout (Shortcut: Space)">
+        <button id="blackoutBtn" class="btn-danger" title="Instant blackout on ALL projectors (Shortcut: Space)">
           BLACKOUT
         </button>
       </div>
     </header>
+
+    <!-- Multi-Projector Output Launcher Bar -->
+    <div class="projector-bar">
+      <div class="inline-controls">
+        <span class="section-label">HDMI Windows:</span>
+        <div id="projectorLaunchButtons" class="inline-controls"></div>
+        <button id="openWallBtn" title="Single 4K fullscreen window tiled 2x1 or 2x2 for a hardware HDMI Video-Wall Splitter">
+          Open 4K Video-Wall Window
+        </button>
+      </div>
+
+      <div class="inline-controls">
+        <label class="toggle-label" title="Smoothly feather overlapping projector seams with gamma compensation">
+          <input type="checkbox" id="edgeBlendToggle" checked />
+          Auto Edge-Blend
+        </label>
+        <label class="toggle-label" title="Show color-coded alignment grids (P1..P4) on all projector outputs">
+          <input type="checkbox" id="alignmentGridToggle" />
+          Align Grids
+        </label>
+        <select id="scanSpeedSelect" title="Frame hold duration during Gray-code scan">
+          <option value="65">Scan: Fast (65ms — Sim / HDMI)</option>
+          <option value="160" selected>Scan: GoPro USB (160ms)</option>
+          <option value="260">Scan: Safe / High Latency (260ms)</option>
+        </select>
+      </div>
+    </div>
 
     <main class="workspace">
       <!-- Left: Stage Monitor, Camera & Surface Segmentation -->
       <section class="panel">
         <div class="panel-header">
           <div class="tab-strip">
-            <button class="tab-btn active" data-tab="live">Live Stage</button>
-            <button class="tab-btn" data-tab="camera">Camera &amp; Scan</button>
+            <button class="tab-btn active" data-tab="live">Live Multi-Projector Stage</button>
+            <button class="tab-btn" data-tab="camera">Camera &amp; Overlap Map</button>
             <button class="tab-btn" data-tab="surfaces">Surfaces &amp; Mask Brush</button>
           </div>
           <div class="inline-controls">
-            <label class="toggle-label" title="Show alignment crosshair grid on the projector output">
-              <input type="checkbox" id="alignmentGridToggle" />
-              Align Grid
-            </label>
-            <select id="scanSpeedSelect" title="Frame hold duration during Gray-code scan">
-              <option value="65">Scan: Fast (65ms — Sim / HDMI)</option>
-              <option value="160" selected>Scan: GoPro USB (160ms)</option>
-              <option value="260">Scan: Safe / High Latency (260ms)</option>
+            <span class="hint-text">Inspect Output:</span>
+            <select id="inspectProjectorSelect">
+              <option value="all">All Projectors (Tiled)</option>
+              <option value="1">Projector P1</option>
+              <option value="2">Projector P2</option>
             </select>
           </div>
         </div>
 
         <div class="stage-body">
-          <!-- TAB 1: LIVE STAGE (Split Preview in Sim Mode, Clean Output in Webcam Mode) -->
+          <!-- TAB 1: LIVE STAGE -->
           <div id="tab-live" class="tab-pane">
             <div class="viewport-grid split" id="liveViewportGrid">
               <div class="canvas-frame">
                 <canvas id="roomPreviewCanvas" width="640" height="360"></canvas>
-                <div class="canvas-label" id="roomPreviewLabel">3D RAVE ROOM (GOPRO VIEW)</div>
-                <div class="canvas-badge" id="roomPreviewBadge">LIVE PREVIEW</div>
+                <div class="canvas-label" id="roomPreviewLabel">3D RAVE STAGE (GOPRO VIEW)</div>
+                <div class="canvas-badge" id="roomPreviewBadge">2 PROJECTORS</div>
                 <div class="scan-overlay" id="scanOverlayLive">
-                  <strong id="scanOverlayTitle">Scanning Space with Gray-Code Patterns...</strong>
+                  <strong id="scanOverlayTitle">Scanning Projectors Sequentially...</strong>
                   <div class="progress-track"><div class="progress-fill" id="scanProgressFill"></div></div>
-                  <div class="hint-text" id="scanOverlayStep">Initializing projector...</div>
+                  <div class="hint-text" id="scanOverlayStep">Initializing...</div>
                 </div>
               </div>
 
               <div class="canvas-frame">
                 <canvas id="projectorPreviewCanvas" width="640" height="360"></canvas>
-                <div class="canvas-label">HDMI PROJECTOR OUTPUT</div>
+                <div class="canvas-label" id="projPreviewLabel">HDMI OUTPUTS (ALL TILED)</div>
                 <div class="canvas-badge" id="projSyncBadge">LOCAL PREVIEW</div>
               </div>
             </div>
 
             <div class="stage-toolbar">
               <div class="hint-text" id="liveTipText">
-                Click <strong>Scan Space (3s)</strong> to map the room geometry automatically, then start audio to see visuals lock onto every edge &amp; surface.
+                Click <strong>Scan All Projectors</strong> to auto-map every projector with one GoPro and blend overlapping seams automatically.
               </div>
               <div class="inline-controls">
-                <button id="exportEdgesBtn">Export Edge Mask (PNG)</button>
-                <button id="exportSurfacesBtn">Export Surface Mask (PNG)</button>
+                <button id="exportEdgesBtn">Export Edge PNG</button>
+                <button id="exportSurfacesBtn">Export Mask PNG</button>
+                <button id="exportBlendBtn" title="Export alpha edge-blend feather mask for the selected projector">Export Blend PNG</button>
               </div>
             </div>
           </div>
 
-          <!-- TAB 2: CAMERA & SCAN DIAGNOSTICS -->
+          <!-- TAB 2: CAMERA & OVERLAP DIAGNOSTICS -->
           <div id="tab-camera" class="tab-pane" style="display:none;">
             <div class="viewport-grid split">
               <div class="canvas-frame">
                 <canvas id="cameraFeedCanvas" width="640" height="360"></canvas>
-                <div class="canvas-label">LIVE CAMERA INPUT</div>
+                <div class="canvas-label">SINGLE GOPRO / CAMERA INPUT</div>
                 <div class="canvas-badge" id="camResBadge">320×180</div>
               </div>
               <div class="canvas-frame">
                 <canvas id="uvHeatmapCanvas" width="640" height="360"></canvas>
-                <div class="canvas-label">DECODED PROJECTOR UV &amp; EDGES</div>
+                <div class="canvas-label">MULTI-PROJECTOR COVERAGE &amp; OVERLAP SEAMS</div>
                 <div class="canvas-badge" id="coverageBadge">0% COVERAGE</div>
               </div>
             </div>
@@ -137,7 +165,7 @@
                 </label>
               </div>
               <div class="hint-text">
-                Tip: In dark rooms with a GoPro, lower contrast threshold to 14–18. Keep camera &amp; projector still during the 3s scan.
+                Color key: <strong style="color:#22d3ee">P1 Cyan</strong>, <strong style="color:#f59e0b">P2 Amber</strong>, <strong style="color:#10b981">P3 Green</strong>, <strong style="color:#ffffff">White = Auto-Blended Overlap</strong>.
               </div>
             </div>
           </div>
@@ -146,25 +174,29 @@
           <div id="tab-surfaces" class="tab-pane" style="display:none;">
             <div class="canvas-frame" style="max-height: 360px;">
               <canvas id="maskEditorCanvas" width="640" height="360" style="cursor:crosshair;"></canvas>
-              <div class="canvas-label">PROJECTOR MASK EDITOR (PAINT KEEP-OUT ZONES)</div>
+              <div class="canvas-label" id="maskEditorLabel">PROJECTOR P1 MASK EDITOR (PAINT KEEP-OUT ZONES)</div>
               <div class="canvas-badge" id="brushModeBadge">BRUSH: BLACKOUT MASK</div>
             </div>
 
             <div class="stage-toolbar">
               <div class="inline-controls">
-                <button id="brushMaskBtn" class="btn-active">Paint Keep-Out (Mask)</button>
-                <button id="brushEraseBtn">Restore (Unmask)</button>
-                <button id="clearMaskBtn">Clear All Keep-Outs</button>
+                <select id="maskProjectorSelect" title="Choose which projector's keep-out mask to paint">
+                  <option value="1">Editing: Projector P1</option>
+                  <option value="2">Editing: Projector P2</option>
+                </select>
+                <button id="brushMaskBtn" class="btn-active">Paint Keep-Out</button>
+                <button id="brushEraseBtn">Restore</button>
+                <button id="clearMaskBtn">Clear Mask</button>
                 <label class="hint-text">
-                  Size: <input type="range" id="brushSizeSlider" min="4" max="32" value="12" style="width:90px;vertical-align:middle;" />
+                  Size: <input type="range" id="brushSizeSlider" min="4" max="32" value="12" style="width:85px;vertical-align:middle;" />
                 </label>
               </div>
-              <div class="hint-text">Paint red keep-out zones to block light from hitting the DJ's eyes or exits.</div>
+              <div class="hint-text">Paint red keep-out zones on any projector to keep light off the DJ's eyes or exits.</div>
             </div>
 
-            <div class="section-label" style="margin-top:4px;">Detected Room Surfaces (Click to Enable/Disable)</div>
+            <div class="section-label" style="margin-top:4px;">Detected Room Surfaces Across Projectors (Click to Mute/Enable)</div>
             <div class="surfaces-grid" id="surfacesList">
-              <div class="hint-text">Run <strong>Scan Space</strong> first to auto-detect walls, booth, and speakers.</div>
+              <div class="hint-text">Run <strong>Scan All Projectors</strong> first to detect walls, booth, and stacks.</div>
             </div>
           </div>
         </div>
@@ -235,7 +267,7 @@
             </div>
           </div>
 
-          <!-- Visual Picker (User Manual Override) -->
+          <!-- Visual Picker -->
           <div class="section-block">
             <div class="section-head">
               <span class="section-label">3. Visual Presets (Keys 1–8)</span>
@@ -278,7 +310,6 @@
     </main>
   </div>
 
-  <!-- Hidden video tag for real GoPro / Webcam capture -->
   <video id="webcamVideo" autoplay playsinline muted style="display:none;"></video>
 
   <script type="module" src="js/app.js"></script>

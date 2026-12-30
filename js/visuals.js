@@ -1,7 +1,8 @@
 /**
- * LumaMap — 60 FPS Mapped Rave Visual Engine
- * Renders 8 music-reactive visualizers directly onto the scanned projector-space
- * surfaces and architectural edges, with custom MP4 video loop support and mask export.
+ * LumaMap — Multi-Projector Unified Room-Space Visual Engine
+ * Renders 8 audio-reactive rave visualizers in shared room coordinates,
+ * then warps and edge-blends them simultaneously into 1–4 independent
+ * projector outputs using each projector's Gray-code correspondence map.
  */
 
 export const PALETTES = {
@@ -57,51 +58,70 @@ export const PALETTES = {
 
 export const VISUAL_PRESETS = [
   { id: 'neon_edges', name: 'Neon Edge Tracer', tag: 'Geometry', desc: 'Laser-sharp pulses racing along every detected room edge' },
-  { id: 'wireframe_scan', name: 'LiDAR Cyber Scan', tag: '3D Sweep', desc: 'Radar scanlines sweeping across physical corners & depth planes' },
+  { id: 'wireframe_scan', name: 'LiDAR Cyber Scan', tag: '3D Sweep', desc: 'Radar scanlines sweeping across all projectors seamlessly' },
   { id: 'bass_panels', name: 'Bass Zone Panels', tag: 'Multi-Zone', desc: 'Independent surface lighting driven by bass, mids & highs' },
   { id: 'liquid_aurora', name: 'Liquid Plasma', tag: 'Organic', desc: 'MilkDrop-inspired fluid ribbons locked inside mapped walls' },
   { id: 'hyper_tunnel', name: 'Hyper Tunnel', tag: 'Depth', desc: 'Optical-illusion geometric rings pulsing from room center' },
   { id: 'strobe_matrix', name: 'Strobe Matrix', tag: 'Peak BPM', desc: 'Crisp beat-synced architectural blocks & drop bursts' },
   { id: 'laser_sheets', name: 'Laser Sheet Fans', tag: 'Beams', desc: 'Projector-safe sweeping virtual laser fans & liquid sky' },
-  { id: 'custom_video', name: 'Custom Video Loop', tag: 'MP4 / WebM', desc: 'Map your own video clips directly onto scanned surfaces' }
+  { id: 'custom_video', name: 'Custom Video Loop', tag: 'MP4 / WebM', desc: 'Map Veo/Omni looping videos across all scanned surfaces' }
 ];
+
+const PROJ_ACCENT_COLORS = ['#22D3EE', '#F59E0B', '#10B981', '#F43F5E'];
 
 function rgb(c, a = 1) {
   return `rgba(${c[0]},${c[1]},${c[2]},${a})`;
 }
 
 export class VisualEngine {
-  constructor(width = 960, height = 540) {
-    this.width = width;
-    this.height = height;
+  constructor(roomW = 320, roomH = 180, outW = 640, outH = 360) {
+    this.roomW = roomW;
+    this.roomH = roomH;
+    this.outW = outW;
+    this.outH = outH;
 
-    this.outCanvas = document.createElement('canvas');
-    this.outCanvas.width = width;
-    this.outCanvas.height = height;
-    this.ctx = this.outCanvas.getContext('2d');
+    // Shared Unified Room Space canvas (rendered once per frame, then warped to P1..P4!)
+    this.roomCanvas = document.createElement('canvas');
+    this.roomCanvas.width = roomW;
+    this.roomCanvas.height = roomH;
+    this.roomCtx = this.roomCanvas.getContext('2d', { willReadFrequently: true });
 
-    // Scratch layer for masked rendering
-    this.layerCanvas = document.createElement('canvas');
-    this.layerCanvas.width = width;
-    this.layerCanvas.height = height;
-    this.layerCtx = this.layerCanvas.getContext('2d');
+    // Up to 4 independent projector buffers (fast warp buffer + crisp output canvas)
+    this.projectorBuffers = [];
+    for (let i = 0; i < 4; i++) {
+      const warpC = document.createElement('canvas');
+      warpC.width = roomW;
+      warpC.height = roomH;
+      const warpCtx = warpC.getContext('2d', { willReadFrequently: true });
 
-    this.edgeLayerCanvas = document.createElement('canvas');
-    this.edgeLayerCanvas.width = width;
-    this.edgeLayerCanvas.height = height;
-    this.edgeLayerCtx = this.edgeLayerCanvas.getContext('2d');
+      const outC = document.createElement('canvas');
+      outC.width = outW;
+      outC.height = outH;
+      const outCtx = outC.getContext('2d');
 
-    // Pre-cached projector-space masks
-    this.map = null;
-    this.activeMaskCanvas = null;
-    this.edgeMaskCanvas = null;
-    this.surfaceMasks = new Map(); // surfaceId -> canvas
+      this.projectorBuffers.push({
+        id: i + 1,
+        warpCanvas: warpC,
+        warpCtx,
+        warpImg: warpCtx.createImageData(roomW, roomH),
+        outCanvas: outC,
+        outCtx,
+        enabled: true
+      });
+    }
 
-    // Custom user video element
+    // Combined 4K Video-Wall / Tiled Preview canvas
+    this.wallCanvas = document.createElement('canvas');
+    this.wallCanvas.width = outW * 2;
+    this.wallCanvas.height = outH * 2;
+    this.wallCtx = this.wallCanvas.getContext('2d');
+
+    this.rig = null; // Multi-projector rig object from buildMultiProjectorRig()
+    this.projectorCount = 2;
+
     this.videoEl = null;
     this.videoReady = false;
 
-    // Live control state
     this.state = {
       visualId: 'neon_edges',
       paletteId: 'cyber_ice',
@@ -110,92 +130,27 @@ export class VisualEngine {
       reactivity: 1.0,
       speed: 1.0,
       blackout: false,
-      showCalibrationGrid: false
+      showCalibrationGrid: false,
+      edgeBlend: true
     };
 
     this.phase = 0;
     this.lastTime = performance.now();
   }
 
-  setMap(mapData) {
-    this.map = mapData;
-    this.rebuildMasks();
+  setProjectorCount(count) {
+    this.projectorCount = Math.min(4, Math.max(1, count));
   }
 
-  rebuildMasks() {
-    if (!this.map) {
-      this.activeMaskCanvas = null;
-      this.edgeMaskCanvas = null;
-      this.surfaceMasks.clear();
-      return;
-    }
+  setProjectorEnabled(id, enabled) {
+    const buf = this.projectorBuffers[id - 1];
+    if (buf) buf.enabled = enabled;
+  }
 
-    const { projMapW: w, projMapH: h, projValid, projSurface, projEdge, projMask, surfaces } = this.map;
-    const enabledSet = new Set(surfaces.filter(s => s.enabled).map(s => s.id));
-
-    // Active room mask canvas
-    const actC = document.createElement('canvas');
-    actC.width = w;
-    actC.height = h;
-    const actCtx = actC.getContext('2d');
-    const actImg = actCtx.createImageData(w, h);
-
-    // Edge mask canvas
-    const edgeC = document.createElement('canvas');
-    edgeC.width = w;
-    edgeC.height = h;
-    const edgeCtx = edgeC.getContext('2d');
-    const edgeImg = edgeCtx.createImageData(w, h);
-
-    // Individual surface mask imageData buffers
-    this.surfaceMasks.clear();
-    const surfBuffers = new Map();
-    for (const s of surfaces) {
-      if (!s.enabled) continue;
-      const sc = document.createElement('canvas');
-      sc.width = w;
-      sc.height = h;
-      const sctx = sc.getContext('2d');
-      surfBuffers.set(s.id, { canvas: sc, ctx: sctx, img: sctx.createImageData(w, h) });
-    }
-
-    const len = w * h;
-    for (let i = 0, p = 0; i < len; i++, p += 4) {
-      if (!projValid[i] || projMask[i]) continue;
-      const sid = projSurface[i];
-      const isSurfaceEnabled = sid === 0 ? true : enabledSet.has(sid);
-      if (!isSurfaceEnabled) continue;
-
-      actImg.data[p] = 255;
-      actImg.data[p + 1] = 255;
-      actImg.data[p + 2] = 255;
-      actImg.data[p + 3] = 255;
-
-      const ev = projEdge[i];
-      if (ev > 20) {
-        edgeImg.data[p] = 255;
-        edgeImg.data[p + 1] = 255;
-        edgeImg.data[p + 2] = 255;
-        edgeImg.data[p + 3] = ev;
-      }
-
-      if (sid > 0 && surfBuffers.has(sid)) {
-        const sd = surfBuffers.get(sid).img.data;
-        sd[p] = 255;
-        sd[p + 1] = 255;
-        sd[p + 2] = 255;
-        sd[p + 3] = 255;
-      }
-    }
-
-    actCtx.putImageData(actImg, 0, 0);
-    edgeCtx.putImageData(edgeImg, 0, 0);
-    this.activeMaskCanvas = actC;
-    this.edgeMaskCanvas = edgeC;
-
-    for (const [id, entry] of surfBuffers.entries()) {
-      entry.ctx.putImageData(entry.img, 0, 0);
-      this.surfaceMasks.set(id, entry.canvas);
+  setRig(rigData) {
+    this.rig = rigData;
+    if (rigData) {
+      this.projectorCount = rigData.projectorCount;
     }
   }
 
@@ -214,27 +169,13 @@ export class VisualEngine {
     };
   }
 
-  render(nowMs, audio) {
+  /**
+   * Renders the current frame for all active projectors (`1..projectorCount`).
+   * Returns an array of output `<canvas>` elements `[P1, P2, ...]`.
+   */
+  renderAll(nowMs, audio) {
     const dt = Math.min(0.05, (nowMs - this.lastTime) * 0.001);
     this.lastTime = nowMs;
-
-    const ctx = this.ctx;
-    const w = this.width;
-    const h = this.height;
-
-    ctx.globalCompositeOperation = 'source-over';
-    ctx.globalAlpha = 1;
-    ctx.fillStyle = '#000000';
-    ctx.fillRect(0, 0, w, h);
-
-    if (this.state.blackout) {
-      return this.outCanvas;
-    }
-
-    if (this.state.showCalibrationGrid) {
-      this._renderAlignmentGrid(ctx, w, h);
-      return this.outCanvas;
-    }
 
     const pal = PALETTES[this.state.paletteId] || PALETTES.cyber_ice;
     const react = this.state.reactivity;
@@ -247,324 +188,386 @@ export class VisualEngine {
     this.phase += dt * this.state.speed * (0.85 + bass * 1.4);
     const t = this.phase;
 
-    // Render base visual into scratch layerCanvas
-    const lctx = this.layerCtx;
-    lctx.globalCompositeOperation = 'source-over';
-    lctx.globalAlpha = 1;
-    lctx.fillStyle = '#000000';
-    lctx.fillRect(0, 0, w, h);
+    const activeOutputs = [];
+
+    // 1. Handle Blackout or Alignment Grid quickly
+    if (this.state.blackout) {
+      for (let i = 0; i < this.projectorCount; i++) {
+        const buf = this.projectorBuffers[i];
+        buf.outCtx.fillStyle = '#000000';
+        buf.outCtx.fillRect(0, 0, this.outW, this.outH);
+        activeOutputs.push(buf.outCanvas);
+      }
+      return activeOutputs;
+    }
+
+    if (this.state.showCalibrationGrid) {
+      for (let i = 0; i < this.projectorCount; i++) {
+        const buf = this.projectorBuffers[i];
+        this._renderAlignmentGrid(buf.outCtx, this.outW, this.outH, i + 1);
+        activeOutputs.push(buf.outCanvas);
+      }
+      return activeOutputs;
+    }
+
+    // 2. Render shared visual ONCE into Unified Room Space (`roomCanvas`)
+    const rctx = this.roomCtx;
+    const rw = this.roomW;
+    const rh = this.roomH;
+    rctx.globalCompositeOperation = 'source-over';
+    rctx.globalAlpha = 1;
+    rctx.fillStyle = '#000000';
+    rctx.fillRect(0, 0, rw, rh);
 
     switch (this.state.visualId) {
       case 'neon_edges':
-        this._drawNeonEdgesBase(lctx, w, h, t, pal, bass, mid, high, beat);
+        this._drawNeonEdgesBase(rctx, rw, rh, t, pal, bass, mid, high, beat);
         break;
       case 'wireframe_scan':
-        this._drawWireframeScan(lctx, w, h, t, pal, bass, mid, high, beat);
+        this._drawWireframeScan(rctx, rw, rh, t, pal, bass, mid, high, beat);
         break;
       case 'bass_panels':
-        this._drawBassPanels(lctx, w, h, t, pal, bass, mid, high, beat, drop);
+        this._drawBassPanelsRoom(rctx, rw, rh, t, pal, bass, mid, high, beat, drop);
         break;
       case 'liquid_aurora':
-        this._drawLiquidAurora(lctx, w, h, t, pal, bass, mid, high, beat);
+        this._drawLiquidAurora(rctx, rw, rh, t, pal, bass, mid, high, beat);
         break;
       case 'hyper_tunnel':
-        this._drawHyperTunnel(lctx, w, h, t, pal, bass, mid, high, beat);
+        this._drawHyperTunnel(rctx, rw, rh, t, pal, bass, mid, high, beat);
         break;
       case 'strobe_matrix':
-        this._drawStrobeMatrix(lctx, w, h, t, pal, bass, mid, high, beat, drop, audio.beatCount);
+        this._drawStrobeMatrix(rctx, rw, rh, t, pal, bass, mid, high, beat, drop, audio.beatCount);
         break;
       case 'laser_sheets':
-        this._drawLaserSheets(lctx, w, h, t, pal, bass, mid, high, beat);
+        this._drawLaserSheets(rctx, rw, rh, t, pal, bass, mid, high, beat);
         break;
       case 'custom_video':
-        this._drawCustomVideo(lctx, w, h, t, pal, bass, beat);
+        this._drawCustomVideo(rctx, rw, rh, t, pal, bass, beat);
         break;
       default:
-        this._drawNeonEdgesBase(lctx, w, h, t, pal, bass, mid, high, beat);
+        this._drawNeonEdgesBase(rctx, rw, rh, t, pal, bass, mid, high, beat);
     }
 
-    // Apply scanned room surface mask so visuals stay strictly inside scanned geometry!
-    if (this.activeMaskCanvas) {
-      lctx.globalCompositeOperation = 'destination-in';
-      lctx.drawImage(this.activeMaskCanvas, 0, 0, w, h);
-      lctx.globalCompositeOperation = 'source-over';
-    }
+    const roomPixels = rctx.getImageData(0, 0, rw, rh).data;
 
-    // Composite masked visual layer onto projector output with master brightness
-    ctx.globalAlpha = this.state.brightness;
-    ctx.drawImage(this.layerCanvas, 0, 0);
+    // Animated edge glow color sweep
+    const edgeMix = Math.sin(t * 1.4) * 0.5 + 0.5;
+    const edgeR = pal.primary[0] * (1 - edgeMix) + pal.accent[0] * edgeMix;
+    const edgeG = pal.primary[1] * (1 - edgeMix) + pal.accent[1] * edgeMix;
+    const edgeB = pal.primary[2] * (1 - edgeMix) + pal.accent[2] * edgeMix;
+    const edgeBoost = this.state.visualId === 'neon_edges' ? 1.25 : 0.78;
+    const edgeStrength = this.state.edgeIntensity * edgeBoost * (0.55 + beat * 0.45 + high * 0.35);
 
-    // Overlay razor-sharp architectural edge highlights driven by audio!
-    if (this.edgeMaskCanvas && this.state.edgeIntensity > 0.02) {
-      const ectx = this.edgeLayerCtx;
-      ectx.globalCompositeOperation = 'source-over';
-      ectx.clearRect(0, 0, w, h);
-
-      // Animated gradient sweep traveling across the room's detected physical edges
-      const grad = ectx.createLinearGradient(
-        w * (0.5 + Math.cos(t * 1.1) * 0.6),
-        h * (0.5 + Math.sin(t * 0.9) * 0.6),
-        w * (0.5 - Math.cos(t * 1.1) * 0.6),
-        h * (0.5 - Math.sin(t * 0.9) * 0.6)
-      );
-      grad.addColorStop(0, rgb(pal.primary, 1));
-      grad.addColorStop(0.5, rgb(pal.accent, 0.95));
-      grad.addColorStop(1, rgb(pal.secondary, 1));
-
-      ectx.fillStyle = grad;
-      ectx.fillRect(0, 0, w, h);
-
-      // Traveling energy ring across the edges on beat
-      if (this.state.visualId === 'neon_edges' || beat > 0.15) {
-        const pulseR = ((t * 0.65) % 1.2) * Math.max(w, h) * 0.75;
-        ectx.strokeStyle = rgb(pal.accent, 0.85);
-        ectx.lineWidth = 40 + bass * 60;
-        ectx.beginPath();
-        ectx.arc(w * 0.5, h * 0.55, pulseR, 0, Math.PI * 2);
-        ectx.stroke();
+    // 3. Warp Unified Room Space -> Each Projector's Native Perspective + Gamma Edge-Blend!
+    for (let k = 0; k < this.projectorCount; k++) {
+      const buf = this.projectorBuffers[k];
+      if (!buf.enabled) {
+        buf.outCtx.fillStyle = '#000000';
+        buf.outCtx.fillRect(0, 0, this.outW, this.outH);
+        activeOutputs.push(buf.outCanvas);
+        continue;
       }
 
-      ectx.globalCompositeOperation = 'destination-in';
-      ectx.drawImage(this.edgeMaskCanvas, 0, 0, w, h);
-      ectx.globalCompositeOperation = 'source-over';
-
-      const edgeBoost = this.state.visualId === 'neon_edges' ? 1.0 : 0.72;
-      const edgeAlpha = Math.min(1, this.state.edgeIntensity * edgeBoost * (0.55 + beat * 0.45 + high * 0.35) * this.state.brightness);
-      ctx.globalCompositeOperation = 'lighter';
-      ctx.globalAlpha = edgeAlpha;
-      ctx.drawImage(this.edgeLayerCanvas, 0, 0);
-      if (beat > 0.35 || this.state.visualId === 'neon_edges') {
-        // Second additive pass for punchy real-world projector glow
-        ctx.globalAlpha = edgeAlpha * 0.55;
-        ctx.drawImage(this.edgeLayerCanvas, 0, 0);
+      const pMap = this.rig?.projectors?.[k] || null;
+      if (!pMap) {
+        // Unmapped fallback: show slice/full room visual so projector is immediately testable
+        buf.outCtx.fillStyle = '#000000';
+        buf.outCtx.fillRect(0, 0, this.outW, this.outH);
+        buf.outCtx.globalAlpha = this.state.brightness;
+        buf.outCtx.drawImage(this.roomCanvas, 0, 0, this.outW, this.outH);
+        buf.outCtx.globalAlpha = 1;
+        activeOutputs.push(buf.outCanvas);
+        continue;
       }
-      ctx.globalCompositeOperation = 'source-over';
+
+      const enabledSurfaceIds = new Uint8Array(32);
+      enabledSurfaceIds[0] = 1; // unassigned valid geometry defaults on
+      for (const s of pMap.surfaces) {
+        if (s.enabled && s.id < 32) enabledSurfaceIds[s.id] = 1;
+      }
+
+      const mw = pMap.projMapW;
+      const mh = pMap.projMapH;
+      const dst = buf.warpImg.data;
+      const valid = pMap.projValid;
+      const surf = pMap.projSurface;
+      const edge = pMap.projEdge;
+      const mask = pMap.projMask;
+      const camU = pMap.projCamU;
+      const camV = pMap.projCamV;
+      const blend = pMap.projBlend;
+      const useBlend = this.state.edgeBlend && this.projectorCount > 1;
+      const bright = this.state.brightness;
+      const len = mw * mh;
+
+      // Per-surface frequency gain for `bass_panels` mode (directly in projector warp!)
+      const isBassPanels = this.state.visualId === 'bass_panels';
+      const surfGain = new Float32Array(32).fill(1);
+      if (isBassPanels) {
+        for (const s of pMap.surfaces) {
+          if (s.id >= 32) continue;
+          if (drop > 0.35) surfGain[s.id] = 1.4;
+          else if (s.role === 'bass') surfGain[s.id] = 0.25 + bass * 0.8 + beat * 0.65;
+          else if (s.role === 'high') surfGain[s.id] = 0.2 + high * 1.1 + beat * 0.3;
+          else surfGain[s.id] = 0.25 + mid * 0.9 + Math.sin(t * 2.4 + s.id) * 0.2;
+        }
+      }
+
+      for (let i = 0, p = 0; i < len; i++, p += 4) {
+        if (!valid[i] || mask[i]) {
+          dst[p] = 0; dst[p + 1] = 0; dst[p + 2] = 0; dst[p + 3] = 255;
+          continue;
+        }
+        const sid = surf[i];
+        if (!enabledSurfaceIds[sid]) {
+          dst[p] = 0; dst[p + 1] = 0; dst[p + 2] = 0; dst[p + 3] = 255;
+          continue;
+        }
+
+        const u = camU[i];
+        const v = camV[i];
+        const rx = Math.min(rw - 1, Math.max(0, (u * rw) | 0));
+        const ry = Math.min(rh - 1, Math.max(0, (v * rh) | 0));
+        const ri = (ry * rw + rx) * 4;
+
+        const blendFactor = useBlend ? (blend[i] / 255) : 1.0;
+        const gain = bright * blendFactor * (isBassPanels ? surfGain[sid] : 1.0);
+
+        let r = roomPixels[ri] * gain;
+        let g = roomPixels[ri + 1] * gain;
+        let b = roomPixels[ri + 2] * gain;
+
+        // Additive architectural edge highlights (also feathered cleanly in overlap zones!)
+        const ev = edge[i];
+        if (ev > 20 && edgeStrength > 0.02) {
+          const eAmt = (ev / 255) * edgeStrength * bright * blendFactor;
+          r += edgeR * eAmt;
+          g += edgeG * eAmt;
+          b += edgeB * eAmt;
+        }
+
+        dst[p]     = r > 255 ? 255 : r;
+        dst[p + 1] = g > 255 ? 255 : g;
+        dst[p + 2] = b > 255 ? 255 : b;
+        dst[p + 3] = 255;
+      }
+
+      buf.warpCtx.putImageData(buf.warpImg, 0, 0);
+      buf.outCtx.fillStyle = '#000000';
+      buf.outCtx.fillRect(0, 0, this.outW, this.outH);
+      buf.outCtx.imageSmoothingEnabled = true;
+      buf.outCtx.drawImage(buf.warpCanvas, 0, 0, this.outW, this.outH);
+      activeOutputs.push(buf.outCanvas);
     }
 
-    ctx.globalAlpha = 1;
-    return this.outCanvas;
+    return activeOutputs;
   }
 
-  _renderAlignmentGrid(ctx, w, h) {
+  /**
+   * Composites active projectors into a single tiled 4K Video-Wall canvas (2x1 or 2x2)
+   * for hardware HDMI Video-Wall splitters or multi-projector preview monitoring.
+   */
+  composeVideoWall(outputs, layout = 'auto', showLabels = false) {
+    const count = outputs.length;
+    const isQuad = layout === '2x2' || (layout === 'auto' && count > 2);
+    const isDual = !isQuad && (layout === '2x1' || count === 2);
+
+    const w = this.wallCanvas.width;
+    const h = this.wallCanvas.height;
+    const ctx = this.wallCtx;
+    ctx.fillStyle = '#000000';
+    ctx.fillRect(0, 0, w, h);
+
+    if (count === 1 && layout === 'auto') {
+      ctx.drawImage(outputs[0], 0, 0, w, h);
+    } else if (isDual) {
+      const hw = w / 2;
+      if (outputs[0]) ctx.drawImage(outputs[0], 0, 0, hw, h);
+      if (outputs[1]) ctx.drawImage(outputs[1], hw, 0, hw, h);
+      if (showLabels) {
+        this._drawTileLabel(ctx, 12, 12, 'P1', PROJ_ACCENT_COLORS[0]);
+        this._drawTileLabel(ctx, hw + 12, 12, 'P2', PROJ_ACCENT_COLORS[1]);
+        ctx.strokeStyle = 'rgba(255,255,255,0.22)';
+        ctx.lineWidth = 2;
+        ctx.beginPath(); ctx.moveTo(hw, 0); ctx.lineTo(hw, h); ctx.stroke();
+      }
+    } else {
+      const hw = w / 2;
+      const hh = h / 2;
+      const coords = [[0, 0], [hw, 0], [0, hh], [hw, hh]];
+      for (let i = 0; i < 4; i++) {
+        if (outputs[i]) {
+          ctx.drawImage(outputs[i], coords[i][0], coords[i][1], hw, hh);
+        }
+        if (showLabels && i < count) {
+          this._drawTileLabel(ctx, coords[i][0] + 12, coords[i][1] + 12, `P${i + 1}`, PROJ_ACCENT_COLORS[i]);
+        }
+      }
+      if (showLabels) {
+        ctx.strokeStyle = 'rgba(255,255,255,0.22)';
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.moveTo(hw, 0); ctx.lineTo(hw, h);
+        ctx.moveTo(0, hh); ctx.lineTo(w, hh);
+        ctx.stroke();
+      }
+    }
+    return this.wallCanvas;
+  }
+
+  _drawTileLabel(ctx, x, y, text, color) {
+    ctx.fillStyle = 'rgba(8,10,14,0.82)';
+    ctx.fillRect(x, y, 42, 24);
+    ctx.strokeStyle = color;
+    ctx.lineWidth = 1.5;
+    ctx.strokeRect(x, y, 42, 24);
+    ctx.fillStyle = color;
+    ctx.font = '700 14px monospace';
+    ctx.textAlign = 'left';
+    ctx.fillText(text, x + 11, y + 17);
+  }
+
+  _renderAlignmentGrid(ctx, w, h, projectorId) {
+    const col = PROJ_ACCENT_COLORS[(projectorId - 1) % PROJ_ACCENT_COLORS.length];
     ctx.fillStyle = '#07090D';
     ctx.fillRect(0, 0, w, h);
-    ctx.strokeStyle = 'rgba(255,255,255,0.35)';
+    ctx.strokeStyle = 'rgba(255,255,255,0.28)';
     ctx.lineWidth = 1;
-    const step = 48;
-    for (let x = 0; x <= w; x += step) {
-      ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, h); ctx.stroke();
-    }
-    for (let y = 0; y <= h; y += step) {
-      ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(w, y); ctx.stroke();
-    }
-    ctx.strokeStyle = '#22D3EE';
-    ctx.lineWidth = 3;
+    for (let x = 0; x <= w; x += 40) { ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, h); ctx.stroke(); }
+    for (let y = 0; y <= h; y += 40) { ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(w, y); ctx.stroke(); }
+    ctx.strokeStyle = col;
+    ctx.lineWidth = 4;
     ctx.strokeRect(4, 4, w - 8, h - 8);
     ctx.beginPath();
-    ctx.moveTo(w / 2 - 40, h / 2); ctx.lineTo(w / 2 + 40, h / 2);
-    ctx.moveTo(w / 2, h / 2 - 40); ctx.lineTo(w / 2, h / 2 + 40);
+    ctx.moveTo(w / 2 - 36, h / 2); ctx.lineTo(w / 2 + 36, h / 2);
+    ctx.moveTo(w / 2, h / 2 - 36); ctx.lineTo(w / 2, h / 2 + 36);
     ctx.stroke();
-    ctx.fillStyle = '#FFFFFF';
-    ctx.font = '600 22px monospace';
+    ctx.fillStyle = col;
+    ctx.font = '700 32px monospace';
     ctx.textAlign = 'center';
-    ctx.fillText('LUMAMAP PROJECTOR ALIGNMENT', w / 2, h / 2 - 60);
+    ctx.fillText(`PROJECTOR P${projectorId}`, w / 2, h / 2 - 48);
+    ctx.fillStyle = '#E2E8F0';
+    ctx.font = '14px monospace';
+    ctx.fillText('LUMAMAP MULTI-PROJECTOR ALIGNMENT', w / 2, h / 2 + 64);
   }
 
   // 1. Neon Edge Tracer
   _drawNeonEdgesBase(ctx, w, h, t, pal, bass, mid, high, beat) {
-    // Subtle dark-ambient interior fill pulsing gently behind the blazing edges
-    const grad = ctx.createRadialGradient(w * 0.5, h * 0.52, 20, w * 0.5, h * 0.52, w * 0.65);
-    grad.addColorStop(0, rgb(pal.primary, 0.22 + beat * 0.25));
-    grad.addColorStop(0.55, rgb(pal.secondary, 0.14 + mid * 0.18));
+    const grad = ctx.createRadialGradient(w * 0.5, h * 0.52, 8, w * 0.5, h * 0.52, w * 0.65);
+    grad.addColorStop(0, rgb(pal.primary, 0.28 + beat * 0.28));
+    grad.addColorStop(0.55, rgb(pal.secondary, 0.16 + mid * 0.2));
     grad.addColorStop(1, 'rgba(0,0,0,0)');
     ctx.fillStyle = grad;
     ctx.fillRect(0, 0, w, h);
 
-    // Expanding beat shockwave rings
     for (let k = 0; k < 3; k++) {
       const p = (t * 0.45 + k / 3) % 1;
-      const r = p * w * 0.62;
-      ctx.strokeStyle = rgb(k % 2 === 0 ? pal.primary : pal.accent, (1 - p) * (0.45 + beat * 0.5));
-      ctx.lineWidth = 2 + bass * 8;
+      ctx.strokeStyle = rgb(k % 2 === 0 ? pal.primary : pal.accent, (1 - p) * (0.5 + beat * 0.5));
+      ctx.lineWidth = 2 + bass * 5;
       ctx.beginPath();
-      ctx.arc(w * 0.5, h * 0.54, r, 0, Math.PI * 2);
+      ctx.arc(w * 0.5, h * 0.54, p * w * 0.65, 0, Math.PI * 2);
       ctx.stroke();
     }
   }
 
-  // 2. LiDAR Cyber Scan
+  // 2. LiDAR Cyber Scan (Sweeps seamlessly across ALL projectors!)
   _drawWireframeScan(ctx, w, h, t, pal, bass, mid, high, beat) {
-    // Fine architectural grid warped to surfaces
     ctx.strokeStyle = rgb(pal.secondary, 0.22 + mid * 0.22);
-    ctx.lineWidth = 1.2;
-    const spacing = 28;
-    const offset = (t * 36) % spacing;
-    for (let x = offset; x < w; x += spacing) {
-      ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, h); ctx.stroke();
-    }
-    for (let y = offset; y < h; y += spacing) {
-      ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(w, y); ctx.stroke();
-    }
+    ctx.lineWidth = 1;
+    const sp = 16;
+    const off = (t * 20) % sp;
+    for (let x = off; x < w; x += sp) { ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, h); ctx.stroke(); }
+    for (let y = off; y < h; y += sp) { ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(w, y); ctx.stroke(); }
 
-    // Horizontal LiDAR beam sweep
-    const scanY = ((Math.sin(t * 1.15) * 0.5 + 0.5) * h);
-    const hGrad = ctx.createLinearGradient(0, scanY - 70, 0, scanY + 70);
-    hGrad.addColorStop(0, 'rgba(0,0,0,0)');
-    hGrad.addColorStop(0.5, rgb(pal.primary, 0.72 + beat * 0.28));
-    hGrad.addColorStop(1, 'rgba(0,0,0,0)');
-    ctx.fillStyle = hGrad;
-    ctx.fillRect(0, scanY - 70, w, 140);
-    ctx.fillStyle = rgb(pal.accent, 0.95);
-    ctx.fillRect(0, scanY - 2, w, 4);
-
-    // Vertical secondary radar bar
+    // Wide horizontal sweep across entire room
     const scanX = ((t * 0.28) % 1) * w;
-    const vGrad = ctx.createLinearGradient(scanX - 50, 0, scanX + 50, 0);
+    const vGrad = ctx.createLinearGradient(scanX - 32, 0, scanX + 32, 0);
     vGrad.addColorStop(0, 'rgba(0,0,0,0)');
-    vGrad.addColorStop(0.5, rgb(pal.secondary, 0.55 + high * 0.4));
+    vGrad.addColorStop(0.5, rgb(pal.primary, 0.85 + beat * 0.15));
     vGrad.addColorStop(1, 'rgba(0,0,0,0)');
     ctx.fillStyle = vGrad;
-    ctx.fillRect(scanX - 50, 0, 100, h);
+    ctx.fillRect(scanX - 32, 0, 64, h);
+    ctx.fillStyle = rgb(pal.accent, 0.98);
+    ctx.fillRect(scanX - 1.5, 0, 3, h);
+
+    // Vertical LiDAR wave
+    const scanY = (Math.sin(t * 1.1) * 0.5 + 0.5) * h;
+    const hGrad = ctx.createLinearGradient(0, scanY - 28, 0, scanY + 28);
+    hGrad.addColorStop(0, 'rgba(0,0,0,0)');
+    hGrad.addColorStop(0.5, rgb(pal.secondary, 0.65 + high * 0.35));
+    hGrad.addColorStop(1, 'rgba(0,0,0,0)');
+    ctx.fillStyle = hGrad;
+    ctx.fillRect(0, scanY - 28, w, 56);
+    ctx.fillStyle = rgb(pal.accent, 0.9);
+    ctx.fillRect(0, scanY - 1, w, 2);
   }
 
-  // 3. Bass Zone Panels (Independent per-surface frequency illumination!)
-  _drawBassPanels(ctx, w, h, t, pal, bass, mid, high, beat, drop) {
-    if (!this.map || this.surfaceMasks.size === 0) {
-      // Fallback when unmapped
-      const g = ctx.createLinearGradient(0, 0, w, h);
-      g.addColorStop(0, rgb(pal.primary, 0.4 + bass * 0.6));
-      g.addColorStop(1, rgb(pal.secondary, 0.3 + high * 0.6));
-      ctx.fillStyle = g;
-      ctx.fillRect(0, 0, w, h);
-      return;
-    }
+  // 3. Bass Zone Panels (Base room gradient modulated per-surface in warp loop!)
+  _drawBassPanelsRoom(ctx, w, h, t, pal, bass, mid, high, beat, drop) {
+    const g = ctx.createLinearGradient(0, 0, w, h);
+    g.addColorStop(0, rgb(pal.primary, 0.85));
+    g.addColorStop(0.5, rgb(pal.secondary, 0.85));
+    g.addColorStop(1, rgb(pal.accent, 0.8));
+    ctx.fillStyle = g;
+    ctx.fillRect(0, 0, w, h);
 
-    const temp = this.edgeLayerCanvas;
-    const tctx = this.edgeLayerCtx;
-
-    for (const s of this.map.surfaces) {
-      if (!s.enabled) continue;
-      const mask = this.surfaceMasks.get(s.id);
-      if (!mask) continue;
-
-      let level = bass;
-      let col = pal.primary;
-      if (s.role === 'bass') {
-        level = Math.min(1, bass * 0.75 + beat * 0.65);
-        col = pal.primary;
-      } else if (s.role === 'high') {
-        level = Math.min(1, high * 0.95 + beat * 0.3);
-        col = pal.accent;
-      } else if (s.role === 'mid') {
-        level = Math.min(1, mid * 0.85 + Math.sin(t * 2.5 + s.id) * 0.15 + 0.15);
-        col = pal.secondary;
-      } else {
-        level = Math.min(1, (bass * 0.4 + mid * 0.6) + Math.sin(t * 1.8 + s.id * 1.3) * 0.15);
-        col = s.id % 2 === 0 ? pal.primary : pal.secondary;
-      }
-
-      if (drop > 0.35) {
-        level = 1;
-        col = pal.accent;
-      }
-
-      tctx.globalCompositeOperation = 'source-over';
-      tctx.clearRect(0, 0, w, h);
-
-      // Fill surface with centered radial pulse
-      const cx = s.projCenter.x * w;
-      const cy = s.projCenter.y * h;
-      const rad = Math.max(80, Math.hypot((s.projBounds.maxX - s.projBounds.minX) * w, (s.projBounds.maxY - s.projBounds.minY) * h) * 0.65);
-      const grad = tctx.createRadialGradient(cx, cy, 4, cx, cy, rad);
-      grad.addColorStop(0, rgb(pal.accent, level * 0.9));
-      grad.addColorStop(0.45, rgb(col, level * 0.85));
-      grad.addColorStop(1, rgb(col, level * 0.25));
-
-      tctx.fillStyle = grad;
-      tctx.fillRect(0, 0, w, h);
-
-      // Diagonal moving stripe inside each panel
-      tctx.strokeStyle = rgb(pal.accent, level * 0.45);
-      tctx.lineWidth = 6 + level * 14;
-      const barPos = ((t * 0.55 + s.id * 0.23) % 1.4 - 0.2) * h;
-      tctx.beginPath();
-      tctx.moveTo(0, barPos);
-      tctx.lineTo(w, barPos - 80);
-      tctx.stroke();
-
-      tctx.globalCompositeOperation = 'destination-in';
-      tctx.drawImage(mask, 0, 0, w, h);
-      tctx.globalCompositeOperation = 'source-over';
-
-      ctx.globalCompositeOperation = 'lighter';
-      ctx.drawImage(temp, 0, 0);
-    }
-    ctx.globalCompositeOperation = 'source-over';
+    ctx.strokeStyle = rgb(pal.accent, 0.55 + beat * 0.45);
+    ctx.lineWidth = 4 + bass * 8;
+    const barY = ((t * 0.55) % 1.3 - 0.15) * h;
+    ctx.beginPath();
+    ctx.moveTo(0, barY);
+    ctx.lineTo(w, barY - 35);
+    ctx.stroke();
   }
 
-  // 4. Liquid Aurora Plasma (MilkDrop-inspired smooth flowing bands)
+  // 4. Liquid Aurora Plasma
   _drawLiquidAurora(ctx, w, h, t, pal, bass, mid, high, beat) {
     ctx.globalCompositeOperation = 'lighter';
-    const blobs = 6;
-    for (let i = 0; i < blobs; i++) {
+    for (let i = 0; i < 6; i++) {
       const a = t * (0.45 + i * 0.12) + i * 1.4;
-      const x = w * (0.5 + Math.cos(a) * 0.36 * Math.sin(t * 0.3 + i));
-      const y = h * (0.5 + Math.sin(a * 1.2) * 0.32);
-      const r = (140 + i * 32) * (0.85 + bass * 0.55);
+      const x = w * (0.5 + Math.cos(a) * 0.4 * Math.sin(t * 0.3 + i));
+      const y = h * (0.5 + Math.sin(a * 1.2) * 0.34);
+      const r = (55 + i * 14) * (0.85 + bass * 0.55);
       const col = i % 3 === 0 ? pal.primary : i % 3 === 1 ? pal.secondary : pal.accent;
-      const grad = ctx.createRadialGradient(x, y, 5, x, y, r);
-      grad.addColorStop(0, rgb(col, 0.55 + beat * 0.28));
-      grad.addColorStop(0.6, rgb(col, 0.22));
+      const grad = ctx.createRadialGradient(x, y, 2, x, y, r);
+      grad.addColorStop(0, rgb(col, 0.62 + beat * 0.25));
+      grad.addColorStop(0.6, rgb(col, 0.24));
       grad.addColorStop(1, 'rgba(0,0,0,0)');
       ctx.fillStyle = grad;
-      ctx.beginPath();
-      ctx.arc(x, y, r, 0, Math.PI * 2);
-      ctx.fill();
+      ctx.beginPath(); ctx.arc(x, y, r, 0, Math.PI * 2); ctx.fill();
     }
-
-    // Flowing sine ribbon waves
     for (let r = 0; r < 5; r++) {
       ctx.beginPath();
-      ctx.strokeStyle = rgb(r % 2 === 0 ? pal.primary : pal.accent, 0.45 + high * 0.45);
-      ctx.lineWidth = 2.5 + mid * 4;
-      for (let x = 0; x <= w; x += 18) {
+      ctx.strokeStyle = rgb(r % 2 === 0 ? pal.primary : pal.accent, 0.5 + high * 0.45);
+      ctx.lineWidth = 1.6 + mid * 2.4;
+      for (let x = 0; x <= w; x += 10) {
         const nx = x / w;
-        const y = h * (0.2 + r * 0.15)
-          + Math.sin(nx * 6 + t * (1.8 + r * 0.25)) * (26 + bass * 52)
-          + Math.cos(nx * 11 - t * 1.3) * (12 + mid * 24);
-        if (x === 0) ctx.moveTo(x, y);
-        else ctx.lineTo(x, y);
+        const y = h * (0.2 + r * 0.15) + Math.sin(nx * 6 + t * (1.8 + r * 0.25)) * (14 + bass * 26);
+        x === 0 ? ctx.moveTo(x, y) : ctx.lineTo(x, y);
       }
       ctx.stroke();
     }
     ctx.globalCompositeOperation = 'source-over';
   }
 
-  // 5. Hyper Tunnel Feedback
+  // 5. Hyper Tunnel
   _drawHyperTunnel(ctx, w, h, t, pal, bass, mid, high, beat) {
-    const cx = w * 0.5 + Math.sin(t * 0.7) * 35;
-    const cy = h * 0.48 + Math.cos(t * 0.55) * 20;
-    const rings = 14;
+    const cx = w * 0.5 + Math.sin(t * 0.7) * 16;
+    const cy = h * 0.48 + Math.cos(t * 0.55) * 10;
     ctx.globalCompositeOperation = 'lighter';
-
-    for (let i = 0; i < rings; i++) {
-      const z = ((i / rings) + (t * 0.38)) % 1;
-      const scale = Math.pow(z, 1.85);
-      const radius = scale * Math.max(w, h) * 0.72;
-      const sides = 6;
+    for (let i = 0; i < 14; i++) {
+      const z = ((i / 14) + (t * 0.38)) % 1;
+      const sc = Math.pow(z, 1.85);
+      const rad = sc * w * 0.72;
       const rot = t * 0.4 + z * 1.8;
-      const alpha = Math.sin(z * Math.PI) * (0.55 + beat * 0.45);
-      const col = i % 2 === 0 ? pal.primary : pal.secondary;
-
-      ctx.strokeStyle = rgb(col, alpha);
-      ctx.lineWidth = 2 + scale * (6 + bass * 10);
+      ctx.strokeStyle = rgb(i % 2 === 0 ? pal.primary : pal.secondary, Math.sin(z * Math.PI) * (0.55 + beat * 0.45));
+      ctx.lineWidth = 1.5 + sc * (3.5 + bass * 6);
       ctx.beginPath();
-      for (let s = 0; s <= sides; s++) {
-        const ang = rot + (s / sides) * Math.PI * 2;
-        const px = cx + Math.cos(ang) * radius;
-        const py = cy + Math.sin(ang) * radius * 0.78;
-        if (s === 0) ctx.moveTo(px, py);
-        else ctx.lineTo(px, py);
+      for (let s = 0; s <= 6; s++) {
+        const ang = rot + (s / 6) * Math.PI * 2;
+        const px = cx + Math.cos(ang) * rad;
+        const py = cy + Math.sin(ang) * rad * 0.75;
+        s === 0 ? ctx.moveTo(px, py) : ctx.lineTo(px, py);
       }
       ctx.stroke();
     }
@@ -573,79 +576,41 @@ export class VisualEngine {
 
   // 6. Strobe Matrix
   _drawStrobeMatrix(ctx, w, h, t, pal, bass, mid, high, beat, drop, beatCount) {
-    const cols = 8;
-    const rows = 4;
-    const cw = w / cols;
-    const ch = h / rows;
-
+    const cols = 10, rows = 5, cw = w / cols, ch = h / rows;
     for (let r = 0; r < rows; r++) {
       for (let c = 0; c < cols; c++) {
-        const hash = Math.sin((c * 13.7 + r * 29.3 + beatCount * 7.1)) * 43758.5453;
+        const hash = Math.sin(c * 13.7 + r * 29.3 + beatCount * 7.1) * 43758.5453;
         const rnd = hash - Math.floor(hash);
-        const active = drop > 0.45 ? true : rnd < (0.28 + bass * 0.5);
-        if (!active) continue;
-
+        if (drop < 0.45 && rnd > 0.28 + bass * 0.5) continue;
         const col = (c + r + beatCount) % 3 === 0 ? pal.accent : (c % 2 === 0 ? pal.primary : pal.secondary);
-        const alpha = Math.min(1, (0.35 + beat * 0.65) * (0.7 + rnd * 0.3));
-        ctx.fillStyle = rgb(col, alpha);
-        ctx.fillRect(c * cw + 3, r * ch + 3, cw - 6, ch - 6);
+        ctx.fillStyle = rgb(col, Math.min(1, (0.35 + beat * 0.65) * (0.7 + rnd * 0.3)));
+        ctx.fillRect(c * cw + 1, r * ch + 1, cw - 2, ch - 2);
       }
     }
   }
 
-  // 7. Laser Sheet Fans (Projector-safe virtual laser planes)
+  // 7. Laser Sheet Fans
   _drawLaserSheets(ctx, w, h, t, pal, bass, mid, high, beat) {
     ctx.globalCompositeOperation = 'lighter';
-    const origins = [
-      { x: w * 0.5, y: h * 0.14 },
-      { x: w * 0.22, y: h * 0.22 },
-      { x: w * 0.78, y: h * 0.22 }
-    ];
-
-    origins.forEach((orig, oi) => {
-      const rays = 9;
+    [[w * 0.5, h * 0.14], [w * 0.2, h * 0.2], [w * 0.8, h * 0.2]].forEach(([ox, oy], oi) => {
       const sweep = Math.sin(t * (1.3 + oi * 0.35)) * 0.55;
       const col = oi === 0 ? pal.primary : pal.secondary;
-
-      for (let i = 0; i < rays; i++) {
-        const frac = (i / (rays - 1)) - 0.5;
-        const angle = Math.PI * 0.5 + sweep + frac * (1.25 + bass * 0.45);
-        const ex = orig.x + Math.cos(angle) * w * 1.1;
-        const ey = orig.y + Math.sin(angle) * h * 1.3;
-
-        // Outer beam glow
-        ctx.strokeStyle = rgb(col, 0.28 + beat * 0.38);
-        ctx.lineWidth = 8 + bass * 10;
-        ctx.beginPath();
-        ctx.moveTo(orig.x, orig.y);
-        ctx.lineTo(ex, ey);
-        ctx.stroke();
-
-        // Razor-thin hot core
-        ctx.strokeStyle = rgb(pal.accent, 0.85 + high * 0.15);
-        ctx.lineWidth = 2;
-        ctx.beginPath();
-        ctx.moveTo(orig.x, orig.y);
-        ctx.lineTo(ex, ey);
-        ctx.stroke();
+      for (let i = 0; i < 9; i++) {
+        const ang = Math.PI * 0.5 + sweep + (i / 8 - 0.5) * (1.3 + bass * 0.45);
+        const ex = ox + Math.cos(ang) * w * 1.1;
+        const ey = oy + Math.sin(ang) * h * 1.4;
+        ctx.strokeStyle = rgb(col, 0.3 + beat * 0.38);
+        ctx.lineWidth = 4 + bass * 5;
+        ctx.beginPath(); ctx.moveTo(ox, oy); ctx.lineTo(ex, ey); ctx.stroke();
+        ctx.strokeStyle = rgb(pal.accent, 0.9);
+        ctx.lineWidth = 1.2;
+        ctx.beginPath(); ctx.moveTo(ox, oy); ctx.lineTo(ex, ey); ctx.stroke();
       }
     });
-
-    // Horizontal liquid-sky sheet wave
-    const yBase = h * (0.45 + Math.sin(t * 0.9) * 0.18);
-    ctx.beginPath();
-    ctx.strokeStyle = rgb(pal.accent, 0.9);
-    ctx.lineWidth = 3 + beat * 4;
-    for (let x = 0; x <= w; x += 12) {
-      const y = yBase + Math.sin(x * 0.025 + t * 5.0) * (10 + high * 32);
-      if (x === 0) ctx.moveTo(x, y);
-      else ctx.lineTo(x, y);
-    }
-    ctx.stroke();
     ctx.globalCompositeOperation = 'source-over';
   }
 
-  // 8. Custom User MP4/WebM Video Loop
+  // 8. Custom Video Loop (Veo 3.1 / Gemini Omni seamless loops mapped across ALL projectors!)
   _drawCustomVideo(ctx, w, h, t, pal, bass, beat) {
     if (this.videoReady && this.videoEl) {
       ctx.drawImage(this.videoEl, 0, 0, w, h);
@@ -656,21 +621,17 @@ export class VisualEngine {
         ctx.globalCompositeOperation = 'source-over';
       }
     } else {
-      // Helpful prompt visual if no video loaded yet
       this._drawLiquidAurora(ctx, w, h, t, pal, bass, 0.3, 0.2, beat);
-      ctx.fillStyle = 'rgba(0,0,0,0.55)';
-      ctx.fillRect(w * 0.22, h * 0.42, w * 0.56, h * 0.16);
+      ctx.fillStyle = 'rgba(0,0,0,0.6)';
+      ctx.fillRect(w * 0.1, h * 0.4, w * 0.8, h * 0.2);
       ctx.fillStyle = '#FFFFFF';
-      ctx.font = '600 18px system-ui, sans-serif';
+      ctx.font = '600 11px system-ui, sans-serif';
       ctx.textAlign = 'center';
-      ctx.fillText('Load an MP4 / WebM video in the Visual Deck to map it here', w * 0.5, h * 0.51);
+      ctx.fillText('Load an MP4 loop to map across all projectors', w * 0.5, h * 0.52);
     }
   }
 
-  /**
-   * Exports a high-res PNG mask of the scanned projector space (for Resolume / TouchDesigner / MadMapper).
-   */
-  exportMaskDataUrl(mode = 'edges') {
+  exportMaskDataUrl(mode = 'edges', projectorIndex = 0) {
     const exp = document.createElement('canvas');
     exp.width = 1920;
     exp.height = 1080;
@@ -678,11 +639,26 @@ export class VisualEngine {
     ectx.fillStyle = '#000000';
     ectx.fillRect(0, 0, 1920, 1080);
 
-    if (mode === 'surfaces' && this.activeMaskCanvas) {
-      ectx.drawImage(this.activeMaskCanvas, 0, 0, 1920, 1080);
-    } else if (this.edgeMaskCanvas) {
-      ectx.drawImage(this.edgeMaskCanvas, 0, 0, 1920, 1080);
+    const pMap = this.rig?.projectors?.[projectorIndex];
+    if (!pMap) return exp.toDataURL('image/png');
+
+    const tmp = document.createElement('canvas');
+    tmp.width = pMap.projMapW;
+    tmp.height = pMap.projMapH;
+    const tctx = tmp.getContext('2d');
+    const img = tctx.createImageData(pMap.projMapW, pMap.projMapH);
+    const d = img.data;
+    const len = pMap.projMapW * pMap.projMapH;
+
+    for (let i = 0, p = 0; i < len; i++, p += 4) {
+      if (!pMap.projValid[i] || pMap.projMask[i]) continue;
+      const val = mode === 'edges' ? pMap.projEdge[i]
+        : mode === 'blend' ? pMap.projBlend[i]
+        : 255;
+      d[p] = val; d[p + 1] = val; d[p + 2] = val; d[p + 3] = 255;
     }
+    tctx.putImageData(img, 0, 0);
+    ectx.drawImage(tmp, 0, 0, 1920, 1080);
     return exp.toDataURL('image/png');
   }
 }

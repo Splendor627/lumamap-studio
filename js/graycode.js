@@ -1,8 +1,8 @@
 /**
- * LumaMap — Complementary Gray-Code Structured Light Engine
- * Performs uncalibrated Camera <-> Projector correspondence mapping,
- * 3D geometry-discontinuity + Sobel edge extraction, and automatic
- * surface segmentation into individually addressable zones.
+ * LumaMap — Multi-Projector Complementary Gray-Code Structured Light Engine
+ * Performs uncalibrated Camera <-> Multi-Projector correspondence mapping,
+ * 3D geometry-discontinuity + Sobel edge extraction, automatic surface segmentation,
+ * and gamma-corrected overlap edge-blending across 1–4 projectors using a single camera.
  */
 
 export function binaryToGray(n) {
@@ -18,8 +18,7 @@ export function grayToBinary(g) {
 }
 
 /**
- * Generates the complete sequence of structured-light patterns to project.
- * Uses complementary (normal + inverse) Gray codes for ambient-light immunity.
+ * Generates the sequence of complementary (normal + inverse) Gray-code patterns.
  */
 export function buildScanSequence(bitsX = 7, bitsY = 6) {
   const sequence = [
@@ -86,33 +85,30 @@ export function drawPattern(ctx, width, height, pattern, bitsX = 7, bitsY = 6) {
 }
 
 /**
- * Extracts grayscale luminance array from an ImageData buffer.
+ * Extracts Rec. 709 grayscale luminance array from an ImageData buffer.
  */
 export function extractLuma(imageData) {
   const { data, width, height } = imageData;
   const luma = new Uint8Array(width * height);
   for (let i = 0, p = 0; i < luma.length; i++, p += 4) {
-    // Rec. 709 luma
     luma[i] = (data[p] * 0.2126 + data[p + 1] * 0.7152 + data[p + 2] * 0.0722) | 0;
   }
   return luma;
 }
 
 /**
- * Decodes captured camera frames into:
- * - Camera-space decoded projector coordinates (camToProjX, camToProjY)
- * - Projector-space surface ID map, edge map, and valid coverage mask
- * - Distinct auto-segmented surface zones with centroids, bounds, and labels
+ * Decodes captured camera frames for ONE projector into camera-space and projector-space maps.
  */
 export function decodeStructuredLight({
-  frames, // Array of { pattern, luma: Uint8Array }
+  frames,
   camW,
   camH,
   bitsX = 7,
   bitsY = 6,
   projMapW = 320,
   projMapH = 180,
-  contrastThreshold = 22
+  contrastThreshold = 22,
+  projectorId = 1
 }) {
   const gridX = 1 << bitsX;
   const gridY = 1 << bitsY;
@@ -129,20 +125,13 @@ export function decodeStructuredLight({
     const p = f.pattern;
     if (p.type === 'white') whiteLuma = f.luma;
     else if (p.type === 'black') blackLuma = f.luma;
-    else if (p.type === 'x') {
-      if (p.invert) xNeg[p.bit] = f.luma;
-      else xPos[p.bit] = f.luma;
-    } else if (p.type === 'y') {
-      if (p.invert) yNeg[p.bit] = f.luma;
-      else yPos[p.bit] = f.luma;
-    }
+    else if (p.type === 'x') (p.invert ? xNeg : xPos)[p.bit] = f.luma;
+    else if (p.type === 'y') (p.invert ? yNeg : yPos)[p.bit] = f.luma;
   }
 
-  // 1. Decode camera pixels -> projector grid coordinates
   const camValid = new Uint8Array(camPixels);
-  const camProjX = new Float32Array(camPixels); // normalized 0..1
-  const camProjY = new Float32Array(camPixels); // normalized 0..1
-  const camConfidence = new Uint8Array(camPixels);
+  const camProjX = new Float32Array(camPixels);
+  const camProjY = new Float32Array(camPixels);
   let validCount = 0;
 
   for (let i = 0; i < camPixels; i++) {
@@ -166,19 +155,15 @@ export function decodeStructuredLight({
 
     if (uncertain > 2) continue;
 
-    const bx = grayToBinary(gx);
-    const by = grayToBinary(gy);
-
     camValid[i] = 1;
-    camProjX[i] = (bx + 0.5) / gridX;
-    camProjY[i] = (by + 0.5) / gridY;
-    camConfidence[i] = Math.min(255, Math.floor((diff / 180) * 255));
+    camProjX[i] = (grayToBinary(gx) + 0.5) / gridX;
+    camProjY[i] = (grayToBinary(gy) + 0.5) / gridY;
     validCount++;
   }
 
-  // 2. Compute 3D geometry discontinuities + visual luminance edges in camera space
+  // Compute 3D geometry discontinuities + visual luminance edges in camera space
   const camEdges = new Uint8Array(camPixels);
-  const camBoundary = new Uint8Array(camPixels); // stronger boundary used for surface flood-fill
+  const camBoundary = new Uint8Array(camPixels);
   const jumpThreshX = 2.6 / gridX;
   const jumpThreshY = 2.6 / gridY;
 
@@ -189,8 +174,6 @@ export function decodeStructuredLight({
 
       const px = camProjX[idx];
       const py = camProjY[idx];
-
-      // Check 4-neighbors for projector-coordinate jumps (3D depth edges / silhouettes)
       let maxJump = 0;
       let missingNeighbor = false;
       const nIdx = [idx - 1, idx + 1, idx - camW, idx + camW];
@@ -206,7 +189,6 @@ export function decodeStructuredLight({
         }
       }
 
-      // Sobel luminance gradient on the lit reference frame (catches painted/structural creases)
       const tl = whiteLuma[idx - camW - 1];
       const t  = whiteLuma[idx - camW];
       const tr = whiteLuma[idx - camW + 1];
@@ -223,14 +205,13 @@ export function decodeStructuredLight({
       const combined = Math.min(255, Math.max(geomStrength, lumaGrad * 2.1));
       camEdges[idx] = combined > 42 ? combined : 0;
 
-      // Strong boundary separates distinct surfaces
       if (missingNeighbor || maxJump > 0.95 || lumaGrad > 28) {
         camBoundary[idx] = 1;
       }
     }
   }
 
-  // Dilate camBoundary by 1 pixel so region flood-fill cleanly splits surfaces
+  // Dilate boundary by 1px for crisp region splitting
   const splitMask = new Uint8Array(camPixels);
   for (let y = 1; y < camH - 1; y++) {
     for (let x = 1; x < camW - 1; x++) {
@@ -241,8 +222,8 @@ export function decodeStructuredLight({
     }
   }
 
-  // 3. Connected-component segmentation of surfaces in camera space
-  const camSurfaceRaw = new Int32Array(camPixels); // 0 = unassigned
+  // Connected-component segmentation in camera space
+  const camSurfaceRaw = new Int32Array(camPixels);
   const regions = [];
   const queue = new Int32Array(camPixels);
   let nextLabel = 1;
@@ -251,8 +232,7 @@ export function decodeStructuredLight({
   for (let i = 0; i < camPixels; i++) {
     if (!camValid[i] || splitMask[i] || camSurfaceRaw[i] !== 0) continue;
 
-    let head = 0;
-    let tail = 0;
+    let head = 0, tail = 0;
     queue[tail++] = i;
     camSurfaceRaw[i] = nextLabel;
 
@@ -260,7 +240,6 @@ export function decodeStructuredLight({
     let sumCx = 0, sumCy = 0;
     let sumPx = 0, sumPy = 0;
     let minPx = 1, maxPx = 0, minPy = 1, maxPy = 0;
-    let minCx = camW, maxCx = 0, minCy = camH, maxCy = 0;
 
     while (head < tail) {
       const cur = queue[head++];
@@ -270,48 +249,15 @@ export function decodeStructuredLight({
       const py = camProjY[cur];
 
       count++;
-      sumCx += cx;
-      sumCy += cy;
-      sumPx += px;
-      sumPy += py;
-      if (px < minPx) minPx = px;
-      if (px > maxPx) maxPx = px;
-      if (py < minPy) minPy = py;
-      if (py > maxPy) maxPy = py;
-      if (cx < minCx) minCx = cx;
-      if (cx > maxCx) maxCx = cx;
-      if (cy < minCy) minCy = cy;
-      if (cy > maxCy) maxCy = cy;
+      sumCx += cx; sumCy += cy;
+      sumPx += px; sumPy += py;
+      if (px < minPx) minPx = px; if (px > maxPx) maxPx = px;
+      if (py < minPy) minPy = py; if (py > maxPy) maxPy = py;
 
-      // 4-connected neighbors
-      if (cx > 0) {
-        const n = cur - 1;
-        if (camValid[n] && !splitMask[n] && camSurfaceRaw[n] === 0) {
-          camSurfaceRaw[n] = nextLabel;
-          queue[tail++] = n;
-        }
-      }
-      if (cx < camW - 1) {
-        const n = cur + 1;
-        if (camValid[n] && !splitMask[n] && camSurfaceRaw[n] === 0) {
-          camSurfaceRaw[n] = nextLabel;
-          queue[tail++] = n;
-        }
-      }
-      if (cy > 0) {
-        const n = cur - camW;
-        if (camValid[n] && !splitMask[n] && camSurfaceRaw[n] === 0) {
-          camSurfaceRaw[n] = nextLabel;
-          queue[tail++] = n;
-        }
-      }
-      if (cy < camH - 1) {
-        const n = cur + camW;
-        if (camValid[n] && !splitMask[n] && camSurfaceRaw[n] === 0) {
-          camSurfaceRaw[n] = nextLabel;
-          queue[tail++] = n;
-        }
-      }
+      if (cx > 0 && camValid[cur - 1] && !splitMask[cur - 1] && camSurfaceRaw[cur - 1] === 0) { camSurfaceRaw[cur - 1] = nextLabel; queue[tail++] = cur - 1; }
+      if (cx < camW - 1 && camValid[cur + 1] && !splitMask[cur + 1] && camSurfaceRaw[cur + 1] === 0) { camSurfaceRaw[cur + 1] = nextLabel; queue[tail++] = cur + 1; }
+      if (cy > 0 && camValid[cur - camW] && !splitMask[cur - camW] && camSurfaceRaw[cur - camW] === 0) { camSurfaceRaw[cur - camW] = nextLabel; queue[tail++] = cur - camW; }
+      if (cy < camH - 1 && camValid[cur + camW] && !splitMask[cur + camW] && camSurfaceRaw[cur + camW] === 0) { camSurfaceRaw[cur + camW] = nextLabel; queue[tail++] = cur + camW; }
     }
 
     if (count >= minRegionPixels) {
@@ -320,17 +266,15 @@ export function decodeStructuredLight({
         area: count,
         camCenter: { x: sumCx / count / camW, y: sumCy / count / camH },
         projCenter: { x: sumPx / count, y: sumPy / count },
-        projBounds: { minX: minPx, maxX: maxPx, minY: minPy, maxY: maxPy },
-        camBounds: { minX: minCx / camW, maxX: maxCx / camW, minY: minCy / camH, maxY: maxCy / camH }
+        projBounds: { minX: minPx, maxX: maxPx, minY: minPy, maxY: maxPy }
       });
     }
     nextLabel++;
   }
 
-  // Keep top 12 largest regions, sorted left-to-right / top-to-bottom
   regions.sort((a, b) => b.area - a.area);
   const topRegions = regions.slice(0, 12);
-  topRegions.sort((a, b) => (a.projCenter.x - b.projCenter.x) + (a.projCenter.y - b.projCenter.y) * 0.35);
+  topRegions.sort((a, b) => (a.camCenter.x - b.camCenter.x) + (a.camCenter.y - b.camCenter.y) * 0.35);
 
   const rawToFinalId = new Map();
   const surfaces = topRegions.map((r, idx) => {
@@ -338,18 +282,18 @@ export function decodeStructuredLight({
     rawToFinalId.set(r.rawLabel, id);
     return {
       id,
-      name: guessSurfaceName(r, idx, topRegions.length),
+      projectorId,
+      name: guessSurfaceName(r, idx),
       enabled: true,
       role: assignSurfaceRole(r, idx),
       area: r.area,
       camCenter: r.camCenter,
       projCenter: r.projCenter,
-      projBounds: r.projBounds,
-      camBounds: r.camBounds
+      projBounds: r.projBounds
     };
   });
 
-  // 4. Splat Camera-Space Map -> Projector-Space Maps (projMapW x projMapH)
+  // Splat Camera-Space Map -> Projector-Space Maps
   const projLen = projMapW * projMapH;
   const projSurface = new Uint8Array(projLen);
   const projEdge = new Uint8Array(projLen);
@@ -357,12 +301,11 @@ export function decodeStructuredLight({
   const projCamU = new Float32Array(projLen);
   const projCamV = new Float32Array(projLen);
   const projCount = new Uint16Array(projLen);
-  const projLuma = new Uint8Array(projLen);
+  const projBlend = new Uint8Array(projLen); // 255 = full brightness, <255 = edge-blended overlap
+  projBlend.fill(255);
+  const projMask = new Uint8Array(projLen);
 
-  // Splat radius based on grid step size so low-res bit grids seamlessly fill projMapW x projMapH
-  const stepX = Math.max(1, Math.ceil(projMapW / gridX));
-  const stepY = Math.max(1, Math.ceil(projMapH / gridY));
-  const splatR = Math.max(1, Math.ceil(Math.max(stepX, stepY) * 0.65));
+  const splatR = Math.max(1, Math.ceil(Math.max(projMapW / gridX, projMapH / gridY) * 0.65));
 
   for (let cy = 0; cy < camH; cy++) {
     for (let cx = 0; cx < camW; cx++) {
@@ -375,7 +318,6 @@ export function decodeStructuredLight({
       const edgeVal = camEdges[ci];
       const u = cx / camW;
       const v = cy / camH;
-      const lum = whiteLuma[ci];
 
       for (let dy = -splatR; dy <= splatR; dy++) {
         const ny = py + dy;
@@ -388,19 +330,15 @@ export function decodeStructuredLight({
           if (finalSurf > 0 && (projSurface[pi] === 0 || (dx === 0 && dy === 0))) {
             projSurface[pi] = finalSurf;
           }
-          if (edgeVal > projEdge[pi]) {
-            projEdge[pi] = edgeVal;
-          }
+          if (edgeVal > projEdge[pi]) projEdge[pi] = edgeVal;
           projCamU[pi] += u;
           projCamV[pi] += v;
           projCount[pi]++;
-          if (lum > projLuma[pi]) projLuma[pi] = lum;
         }
       }
     }
   }
 
-  // Normalize averaged UV coordinates
   for (let i = 0; i < projLen; i++) {
     if (projCount[i] > 0) {
       projCamU[i] /= projCount[i];
@@ -408,21 +346,20 @@ export function decodeStructuredLight({
     }
   }
 
-  // Hole-fill pass on projSurface (2 iterations) so surface masks are crisp & solid
+  // Hole-fill pass on projSurface (2 iterations)
   for (let pass = 0; pass < 2; pass++) {
     const copy = new Uint8Array(projSurface);
     for (let y = 1; y < projMapH - 1; y++) {
       for (let x = 1; x < projMapW - 1; x++) {
         const i = y * projMapW + x;
         if (!projValid[i] || copy[i] !== 0) continue;
-        // Take first non-zero neighbor
         const n = copy[i - 1] || copy[i + 1] || copy[i - projMapW] || copy[i + projMapW];
         if (n) projSurface[i] = n;
       }
     }
   }
 
-  // Enhance projector-space surface boundary edges so every segmented zone has razor-sharp borders
+  // Enhance projector-space surface boundary edges
   for (let y = 1; y < projMapH - 1; y++) {
     for (let x = 1; x < projMapW - 1; x++) {
       const i = y * projMapW + x;
@@ -439,19 +376,15 @@ export function decodeStructuredLight({
     }
   }
 
-  // Keep-out / blackout mask in projector space (user brush-editable)
-  const projMask = new Uint8Array(projLen); // 0 = active, 1 = masked/blacked out
-
-  const coveragePct = Math.round((validCount / camPixels) * 100);
-
   return {
+    projectorId,
     camW,
     camH,
     projMapW,
     projMapH,
     bitsX,
     bitsY,
-    coveragePct,
+    coveragePct: Math.round((validCount / camPixels) * 100),
     validCamPixels: validCount,
     camValid,
     camProjX,
@@ -465,29 +398,149 @@ export function decodeStructuredLight({
     projEdge,
     projCamU,
     projCamV,
-    projLuma,
+    projBlend,
     projMask,
     surfaces
   };
 }
 
-function guessSurfaceName(region, idx, total) {
-  const { x, y } = region.projCenter;
-  const w = region.projBounds.maxX - region.projBounds.minX;
-  const h = region.projBounds.maxY - region.projBounds.minY;
+/**
+ * Multi-Projector Unified Room Merge & Automatic Edge-Blending
+ * Given an array of decoded single-projector maps (all captured from the SAME camera),
+ * computes:
+ * 1. Exact overlap regions in shared camera space
+ * 2. Smooth distance-from-frustum-border ramp weights per projector
+ * 3. Gamma-corrected projector-space blend alpha (`projBlend`) so overlapping projectors
+ *    feather seamlessly with zero double-bright seams!
+ * 4. Unified room-space combined coverage & overlap stats.
+ */
+export function buildMultiProjectorRig(projectorMaps, { edgeBlendEnabled = true, blendGamma = 2.1 } = {}) {
+  const validMaps = projectorMaps.filter(Boolean);
+  if (validMaps.length === 0) return null;
 
-  if (y < 0.25 && w > 0.35) return `Upper Arch / Header`;
-  if (y > 0.58 && x > 0.32 && x < 0.68 && w > 0.16) return `Center Booth / Stage`;
-  if (x < 0.26) return y > 0.52 ? `Left Stack / Wing` : `Left Wall Plane`;
-  if (x > 0.74) return y > 0.52 ? `Right Stack / Wing` : `Right Wall Plane`;
-  if (w > 0.32 && h > 0.25) return `Main Backdrop`;
-  return `Surface Zone ${idx + 1}`;
+  const camW = validMaps[0].camW;
+  const camH = validMaps[0].camH;
+  const camLen = camW * camH;
+
+  // Count how many projectors hit each camera pixel
+  const camOverlapCount = new Uint8Array(camLen);
+  const camCombinedEdges = new Uint8Array(camLen);
+  const camCombinedLuma = new Uint8Array(camLen);
+  let totalCoveredPixels = 0;
+  let overlapPixels = 0;
+
+  for (const m of validMaps) {
+    for (let i = 0; i < camLen; i++) {
+      if (m.camValid[i]) camOverlapCount[i]++;
+      if (m.camEdges[i] > camCombinedEdges[i]) camCombinedEdges[i] = m.camEdges[i];
+      if (m.whiteLuma[i] > camCombinedLuma[i]) camCombinedLuma[i] = m.whiteLuma[i];
+    }
+  }
+
+  for (let i = 0; i < camLen; i++) {
+    if (camOverlapCount[i] > 0) totalCoveredPixels++;
+    if (camOverlapCount[i] > 1) overlapPixels++;
+  }
+
+  // Compute each projector's smooth interior distance weight in camera space
+  // Using projector-coordinate proximity to the projector's own [0,1] frustum border!
+  // This naturally gives 0 at the projector's physical edge and ramps smoothly inward.
+  const camWeights = validMaps.map((m) => {
+    const wArr = new Float32Array(camLen);
+    for (let i = 0; i < camLen; i++) {
+      if (!m.camValid[i]) continue;
+      const dx = Math.min(m.camProjX[i], 1 - m.camProjX[i]);
+      const dy = Math.min(m.camProjY[i], 1 - m.camProjY[i]);
+      // Smooth cosine feather across outer 18% of each projector's edge
+      const dist = Math.min(dx, dy);
+      const t = Math.min(1, Math.max(0.001, dist / 0.18));
+      wArr[i] = 0.5 - 0.5 * Math.cos(Math.PI * t);
+    }
+    return wArr;
+  });
+
+  // Normalize weights at overlap pixels & splat gamma-corrected alpha into each projector's projBlend map
+  for (let mi = 0; mi < validMaps.length; mi++) {
+    const m = validMaps[mi];
+    const projLen = m.projMapW * m.projMapH;
+    const blendAccum = new Float32Array(projLen);
+    const blendCnt = new Uint16Array(projLen);
+
+    const splatR = Math.max(1, Math.ceil(Math.max(m.projMapW / (1 << m.bitsX), m.projMapH / (1 << m.bitsY)) * 0.7));
+
+    for (let i = 0; i < camLen; i++) {
+      if (!m.camValid[i]) continue;
+
+      let alpha = 1.0;
+      if (edgeBlendEnabled && camOverlapCount[i] > 1) {
+        let sumW = 0;
+        for (let k = 0; k < validMaps.length; k++) sumW += camWeights[k][i];
+        const linearWeight = sumW > 0 ? camWeights[mi][i] / sumW : 1 / camOverlapCount[i];
+        // Gamma-corrected blending prevents dark banding in the middle of the seam
+        alpha = Math.pow(Math.max(0, Math.min(1, linearWeight)), 1 / blendGamma);
+      }
+
+      const px = Math.min(m.projMapW - 1, Math.max(0, Math.floor(m.camProjX[i] * m.projMapW)));
+      const py = Math.min(m.projMapH - 1, Math.max(0, Math.floor(m.camProjY[i] * m.projMapH)));
+
+      for (let dy = -splatR; dy <= splatR; dy++) {
+        const ny = py + dy;
+        if (ny < 0 || ny >= m.projMapH) continue;
+        for (let dx = -splatR; dx <= splatR; dx++) {
+          const nx = px + dx;
+          if (nx < 0 || nx >= m.projMapW) continue;
+          const pi = ny * m.projMapW + nx;
+          blendAccum[pi] += alpha;
+          blendCnt[pi]++;
+        }
+      }
+    }
+
+    for (let pi = 0; pi < projLen; pi++) {
+      if (blendCnt[pi] > 0) {
+        m.projBlend[pi] = Math.min(255, Math.max(0, Math.round((blendAccum[pi] / blendCnt[pi]) * 255)));
+      } else {
+        m.projBlend[pi] = 255;
+      }
+    }
+  }
+
+  // Merge surface list across projectors with clear projector tags
+  const allSurfaces = [];
+  for (const m of validMaps) {
+    for (const s of m.surfaces) {
+      allSurfaces.push(s);
+    }
+  }
+
+  return {
+    projectorCount: validMaps.length,
+    projectors: validMaps,
+    camW,
+    camH,
+    camOverlapCount,
+    camCombinedEdges,
+    camCombinedLuma,
+    totalCoveragePct: Math.round((totalCoveredPixels / camLen) * 100),
+    overlapPct: Math.round((overlapPixels / camLen) * 100),
+    edgeBlendEnabled,
+    surfaces: allSurfaces
+  };
+}
+
+function guessSurfaceName(region, idx) {
+  const { x, y } = region.camCenter;
+  if (y < 0.28) return `Upper Arch / Header`;
+  if (y > 0.56 && x > 0.34 && x < 0.66) return `Center DJ Booth`;
+  if (x < 0.28) return y > 0.5 ? `Left Stack / Wing` : `Left Wall Plane`;
+  if (x > 0.72) return y > 0.5 ? `Right Stack / Wing` : `Right Wall Plane`;
+  return idx === 0 ? `Main Backdrop` : `Surface Zone ${idx + 1}`;
 }
 
 function assignSurfaceRole(region, idx) {
-  const { x, y } = region.projCenter;
-  if (y > 0.55 && x > 0.3 && x < 0.7) return 'bass'; // booth / subs
-  if (y < 0.28) return 'high'; // overhead / arch
-  if (x < 0.28 || x > 0.72) return 'mid'; // side walls / stacks
+  const { x, y } = region.camCenter;
+  if (y > 0.55 && x > 0.32 && x < 0.68) return 'bass';
+  if (y < 0.28) return 'high';
+  if (x < 0.28 || x > 0.72) return 'mid';
   return idx % 2 === 0 ? 'full' : 'mid';
 }

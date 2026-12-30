@@ -116,6 +116,32 @@ body.projector-mode #projectorFullscreen {
   flex-wrap: wrap;
 }
 
+.projector-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 7px 16px;
+  background: #101319;
+  border-bottom: 1px solid var(--border);
+  flex-wrap: wrap;
+}
+
+.proj-launch-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  padding: 4px 9px;
+}
+
+.proj-launch-btn.synced {
+  border-color: var(--accent-green);
+  background: #10241d;
+  color: #d1fae5;
+}
+
 .brand {
   display: flex;
   align-items: center;

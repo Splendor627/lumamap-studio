@@ -1,20 +1,28 @@
 /**
- * LumaMap — Main Application Controller
+ * LumaMap — Multi-Projector (1–4) Application Controller
  * Coordinates:
- * - Dual-window HDMI Projector sync via BroadcastChannel ('lumamap-sync')
- * - Real GoPro/Webcam capture + 3D Rave Room Simulator
- * - Complementary Gray-code structured-light scanning & decoding
- * - Interactive keep-out brush mask editor & surface toggles
- * - Live Audio FFT, BPM, Auto-Pilot & Visual Recommender
+ * - Independent HDMI Projector Windows (?mode=projector&id=1..4)
+ * - Single-port 4K Video-Wall Window (?mode=projector&layout=2x1 or 2x2)
+ * - Sequential single-GoPro Gray-code scanning + automatic gamma overlap edge-blending
+ * - Real GoPro/Webcam capture + Multi-Projector 3D Rave Stage Simulator
+ * - Live Audio FFT, BPM, Auto-Pilot, Keep-Out Mask Editor & VJ Shortcuts
  */
 
-import { buildScanSequence, drawPattern, extractLuma, decodeStructuredLight } from './graycode.js';
+import {
+  buildScanSequence,
+  drawPattern,
+  extractLuma,
+  decodeStructuredLight,
+  buildMultiProjectorRig
+} from './graycode.js';
 import { RoomSimulator } from './simulator.js';
 import { AudioEngine } from './audio.js';
 import { VisualEngine, VISUAL_PRESETS, PALETTES } from './visuals.js';
 
 const params = new URLSearchParams(window.location.search);
 const IS_PROJECTOR_MODE = params.get('mode') === 'projector';
+const PROJECTOR_ID = parseInt(params.get('id') || '1', 10);
+const WALL_LAYOUT = params.get('layout') || null; // '2x1' | '2x2' | null
 
 const channel = typeof BroadcastChannel !== 'undefined' ? new BroadcastChannel('lumamap-sync') : null;
 
@@ -25,15 +33,23 @@ if (IS_PROJECTOR_MODE) {
 }
 
 /* ==========================================================================
-   PROJECTOR OUTPUT WINDOW (?mode=projector)
-   Runs on the HDMI-connected projector screen in fullscreen.
-   Receives either Gray-code scan pattern commands OR live 60 FPS visual frames.
+   PROJECTOR OUTPUT WINDOW (?mode=projector&id=1..4 OR ?mode=projector&layout=2x2)
    ========================================================================== */
 function initProjectorWindow() {
   document.body.classList.add('projector-mode');
   const canvas = document.getElementById('projectorOutputCanvas');
   const ctx = canvas.getContext('2d');
   const hint = document.getElementById('projectorHint');
+
+  const isWall = Boolean(WALL_LAYOUT);
+  if (isWall) {
+    // 4K-ready canvas for hardware HDMI video-wall splitters
+    canvas.width = 1920;
+    canvas.height = WALL_LAYOUT === '2x1' ? 540 : 1080;
+    hint.textContent = `4K Video-Wall (${WALL_LAYOUT.toUpperCase()}) • Drag to HDMI Splitter Display • Click or press F for Fullscreen`;
+  } else {
+    hint.textContent = `Projector P${PROJECTOR_ID} • Drag to HDMI Projector ${PROJECTOR_ID} • Click or press F for Fullscreen`;
+  }
 
   const requestFS = () => {
     if (!document.fullscreenElement) {
@@ -48,28 +64,65 @@ function initProjectorWindow() {
     if (e.key === 'f' || e.key === 'F') requestFS();
   });
 
-  // Initial standby screen
+  // Standby screen
   ctx.fillStyle = '#000';
   ctx.fillRect(0, 0, canvas.width, canvas.height);
   ctx.fillStyle = '#22D3EE';
-  ctx.font = '600 26px monospace';
+  ctx.font = '700 28px monospace';
   ctx.textAlign = 'center';
-  ctx.fillText('LUMAMAP PROJECTOR READY', canvas.width / 2, canvas.height / 2 - 12);
+  ctx.fillText(
+    isWall ? `LUMAMAP 4K VIDEO-WALL (${WALL_LAYOUT.toUpperCase()})` : `LUMAMAP PROJECTOR P${PROJECTOR_ID} READY`,
+    canvas.width / 2,
+    canvas.height / 2 - 12
+  );
   ctx.fillStyle = '#8B98AB';
   ctx.font = '16px monospace';
-  ctx.fillText('Connected to Control Deck — Press F for Fullscreen', canvas.width / 2, canvas.height / 2 + 24);
+  ctx.fillText('Synced with Control Deck — Press F for Fullscreen', canvas.width / 2, canvas.height / 2 + 24);
+
+  const helloPayload = isWall
+    ? { type: 'projector-hello', isWall: true, layout: WALL_LAYOUT }
+    : { type: 'projector-hello', projectorId: PROJECTOR_ID };
 
   if (channel) {
-    channel.postMessage({ type: 'projector-hello' });
+    channel.postMessage(helloPayload);
     channel.onmessage = (ev) => {
       const msg = ev.data;
       if (!msg) return;
       if (msg.type === 'ping') {
-        channel.postMessage({ type: 'projector-hello' });
+        channel.postMessage(helloPayload);
       } else if (msg.type === 'scan-pattern') {
-        drawPattern(ctx, canvas.width, canvas.height, msg.pattern, msg.bitsX, msg.bitsY);
-        channel.postMessage({ type: 'pattern-drawn', seqId: msg.seqId });
-      } else if (msg.type === 'frame' && msg.bitmap) {
+        // Draw Gray-code pattern ONLY on the targeted projector; blank all others!
+        if (isWall) {
+          ctx.fillStyle = '#000000';
+          ctx.fillRect(0, 0, canvas.width, canvas.height);
+          const targetIdx = msg.targetProjector - 1;
+          const isDual = WALL_LAYOUT === '2x1';
+          const tw = canvas.width / 2;
+          const th = isDual ? canvas.height : canvas.height / 2;
+          const coords = isDual
+            ? [[0, 0], [tw, 0]]
+            : [[0, 0], [tw, 0], [0, th], [tw, th]];
+          if (coords[targetIdx]) {
+            const [ox, oy] = coords[targetIdx];
+            ctx.save();
+            ctx.translate(ox, oy);
+            drawPattern(ctx, tw, th, msg.pattern, msg.bitsX, msg.bitsY);
+            ctx.restore();
+          }
+          channel.postMessage({ type: 'pattern-drawn', seqId: msg.seqId });
+        } else {
+          if (msg.targetProjector === PROJECTOR_ID) {
+            drawPattern(ctx, canvas.width, canvas.height, msg.pattern, msg.bitsX, msg.bitsY);
+            channel.postMessage({ type: 'pattern-drawn', seqId: msg.seqId });
+          } else {
+            ctx.fillStyle = '#000000';
+            ctx.fillRect(0, 0, canvas.width, canvas.height);
+          }
+        }
+      } else if (msg.type === 'frame-projector' && !isWall && msg.projectorId === PROJECTOR_ID && msg.bitmap) {
+        ctx.drawImage(msg.bitmap, 0, 0, canvas.width, canvas.height);
+        msg.bitmap.close?.();
+      } else if (msg.type === 'frame-wall' && isWall && msg.bitmap) {
         ctx.drawImage(msg.bitmap, 0, 0, canvas.width, canvas.height);
         msg.bitmap.close?.();
       }
@@ -78,26 +131,33 @@ function initProjectorWindow() {
 }
 
 /* ==========================================================================
-   LAPTOP CONTROL DECK
+   LAPTOP CONTROL DECK (MULTI-PROJECTOR 1–4)
    ========================================================================== */
 function initControlDeck() {
-  const simulator = new RoomSimulator(320, 180);
+  let projectorCount = 2; // Default 2 overlapping projectors so users immediately see multi-projector blending!
+  const simulator = new RoomSimulator(320, 180, projectorCount);
   const audio = new AudioEngine();
-  const visuals = new VisualEngine(640, 360);
+  const visuals = new VisualEngine(320, 180, 640, 360);
+  visuals.setProjectorCount(projectorCount);
 
-  // Offscreen scan pattern canvas (used by simulator and local preview)
+  // Offscreen scan pattern canvases (one active pattern, plus blank canvas for non-scanning projectors)
   const scanPatternCanvas = document.createElement('canvas');
   scanPatternCanvas.width = 640;
   scanPatternCanvas.height = 360;
   const scanPatternCtx = scanPatternCanvas.getContext('2d');
 
-  // Webcam capture scratch canvas
+  const blankCanvas = document.createElement('canvas');
+  blankCanvas.width = 640;
+  blankCanvas.height = 360;
+  const blankCtx = blankCanvas.getContext('2d');
+  blankCtx.fillStyle = '#000000';
+  blankCtx.fillRect(0, 0, 640, 360);
+
   const camCaptureCanvas = document.createElement('canvas');
   camCaptureCanvas.width = 320;
   camCaptureCanvas.height = 180;
   const camCaptureCtx = camCaptureCanvas.getContext('2d', { willReadFrequently: true });
 
-  // DOM References
   const el = {
     roomPreviewCanvas: document.getElementById('roomPreviewCanvas'),
     projectorPreviewCanvas: document.getElementById('projectorPreviewCanvas'),
@@ -107,9 +167,17 @@ function initControlDeck() {
     spectrumCanvas: document.getElementById('spectrumCanvas'),
     webcamVideo: document.getElementById('webcamVideo'),
 
+    projectorCountSelect: document.getElementById('projectorCountSelect'),
+    projectorLaunchButtons: document.getElementById('projectorLaunchButtons'),
+    openWallBtn: document.getElementById('openWallBtn'),
+    edgeBlendToggle: document.getElementById('edgeBlendToggle'),
+    inspectProjectorSelect: document.getElementById('inspectProjectorSelect'),
+    maskProjectorSelect: document.getElementById('maskProjectorSelect'),
+    maskEditorLabel: document.getElementById('maskEditorLabel'),
+    projPreviewLabel: document.getElementById('projPreviewLabel'),
+
     cameraSourceSelect: document.getElementById('cameraSourceSelect'),
     webcamDeviceSelect: document.getElementById('webcamDeviceSelect'),
-    openProjectorBtn: document.getElementById('openProjectorBtn'),
     scanSpaceBtn: document.getElementById('scanSpaceBtn'),
     blackoutBtn: document.getElementById('blackoutBtn'),
     alignmentGridToggle: document.getElementById('alignmentGridToggle'),
@@ -173,7 +241,8 @@ function initControlDeck() {
     valSpeed: document.getElementById('valSpeed'),
 
     exportEdgesBtn: document.getElementById('exportEdgesBtn'),
-    exportSurfacesBtn: document.getElementById('exportSurfacesBtn')
+    exportSurfacesBtn: document.getElementById('exportSurfacesBtn'),
+    exportBlendBtn: document.getElementById('exportBlendBtn')
   };
 
   const roomCtx = el.roomPreviewCanvas.getContext('2d');
@@ -183,15 +252,16 @@ function initControlDeck() {
   const maskEdCtx = el.maskEditorCanvas.getContext('2d');
   const specCtx = el.spectrumCanvas.getContext('2d');
 
-  // App Runtime State
-  let cameraMode = 'simulator'; // 'simulator' | 'webcam'
+  let cameraMode = 'simulator';
   let webcamStream = null;
-  let projectorConnected = false;
+  const connectedProjectors = new Set(); // projector IDs 1..4
+  let wallWindowConnected = false;
+  let wallWindowLayout = '2x1';
   let isScanning = false;
   let activeTab = 'live';
-  let currentMap = null;
+  let currentRig = null;
   let autoPilot = false;
-  let brushMode = 'mask'; // 'mask' | 'erase'
+  let brushMode = 'mask';
   let isPainting = false;
   let lastAutoSwitchMs = 0;
   let lastBroadcastMs = 0;
@@ -202,15 +272,121 @@ function initControlDeck() {
       const msg = ev.data;
       if (!msg) return;
       if (msg.type === 'projector-hello') {
-        projectorConnected = true;
-        el.projSyncBadge.textContent = 'HDMI WINDOW SYNCED';
-        el.projSyncBadge.style.color = '#10B981';
+        if (msg.isWall) {
+          wallWindowConnected = true;
+          wallWindowLayout = msg.layout || (projectorCount <= 2 ? '2x1' : '2x2');
+        } else if (msg.projectorId) {
+          connectedProjectors.add(msg.projectorId);
+        }
+        updateProjectorSyncUI();
       } else if (msg.type === 'pattern-drawn' && pendingPatternAck) {
         pendingPatternAck(msg.seqId);
       }
     };
     channel.postMessage({ type: 'ping' });
   }
+
+  /* ---- Multi-Projector Launcher & Selector Controls ---- */
+  function rebuildProjectorControls() {
+    el.projectorLaunchButtons.innerHTML = '';
+    el.inspectProjectorSelect.innerHTML = '<option value="all">All Projectors (Tiled)</option>';
+    el.maskProjectorSelect.innerHTML = '';
+
+    for (let id = 1; id <= projectorCount; id++) {
+      // Launch button P1..P4
+      const btn = document.createElement('button');
+      const synced = connectedProjectors.has(id);
+      btn.className = 'proj-launch-btn' + (synced ? ' synced' : '');
+      btn.dataset.id = String(id);
+      btn.innerHTML = `<span class="status-dot ${synced ? 'live' : ''}"></span><span>Open P${id}</span>`;
+      btn.title = `Open fullscreen HDMI output window for Projector ${id}`;
+      btn.addEventListener('click', () => {
+        const url = new URL(window.location.href);
+        url.searchParams.set('mode', 'projector');
+        url.searchParams.set('id', String(id));
+        url.searchParams.delete('layout');
+        window.open(url.toString(), `lumamap-projector-${id}`, 'width=1280,height=720,menubar=no,toolbar=no');
+      });
+      el.projectorLaunchButtons.appendChild(btn);
+
+      // Inspector dropdown
+      const opt1 = document.createElement('option');
+      opt1.value = String(id);
+      opt1.textContent = `Projector P${id}`;
+      el.inspectProjectorSelect.appendChild(opt1);
+
+      // Mask editor dropdown
+      const opt2 = document.createElement('option');
+      opt2.value = String(id);
+      opt2.textContent = `Editing: Projector P${id}`;
+      el.maskProjectorSelect.appendChild(opt2);
+    }
+
+    el.roomPreviewBadge.textContent = projectorCount === 1 ? '1 PROJECTOR' : `${projectorCount} PROJECTORS`;
+    el.openWallBtn.style.display = projectorCount > 1 ? 'inline-block' : 'none';
+    el.openWallBtn.textContent = projectorCount === 2 ? 'Open 4K 2×1 Video-Wall' : 'Open 4K 2×2 Video-Wall';
+    updateProjectorSyncUI();
+  }
+
+  function updateProjectorSyncUI() {
+    el.projectorLaunchButtons.querySelectorAll('.proj-launch-btn').forEach(btn => {
+      const id = parseInt(btn.dataset.id, 10);
+      const synced = connectedProjectors.has(id);
+      btn.classList.toggle('synced', synced);
+      const dot = btn.querySelector('.status-dot');
+      if (dot) dot.classList.toggle('live', synced);
+    });
+
+    const totalSynced = connectedProjectors.size + (wallWindowConnected ? 1 : 0);
+    if (wallWindowConnected) {
+      el.projSyncBadge.textContent = `4K WALL (${wallWindowLayout.toUpperCase()}) SYNCED`;
+      el.projSyncBadge.style.color = '#10B981';
+    } else if (connectedProjectors.size > 0) {
+      const ids = Array.from(connectedProjectors).sort().map(i => `P${i}`).join('+');
+      el.projSyncBadge.textContent = `HDMI SYNCED: ${ids}`;
+      el.projSyncBadge.style.color = '#10B981';
+    } else {
+      el.projSyncBadge.textContent = totalSynced ? 'SYNCED' : 'LOCAL PREVIEW';
+      el.projSyncBadge.style.color = '#22D3EE';
+    }
+  }
+
+  el.openWallBtn.addEventListener('click', () => {
+    const layout = projectorCount <= 2 ? '2x1' : '2x2';
+    const url = new URL(window.location.href);
+    url.searchParams.set('mode', 'projector');
+    url.searchParams.set('layout', layout);
+    url.searchParams.delete('id');
+    window.open(url.toString(), 'lumamap-wall', 'width=1600,height=900,menubar=no,toolbar=no');
+  });
+
+  el.projectorCountSelect.addEventListener('change', () => {
+    projectorCount = parseInt(el.projectorCountSelect.value, 10);
+    simulator.setProjectorCount(projectorCount);
+    visuals.setProjectorCount(projectorCount);
+    currentRig = null;
+    visuals.setRig(null);
+    rebuildProjectorControls();
+    if (cameraMode === 'simulator') {
+      runMultiProjectorScan();
+    }
+  });
+
+  el.edgeBlendToggle.addEventListener('change', () => {
+    visuals.state.edgeBlend = el.edgeBlendToggle.checked;
+  });
+
+  el.inspectProjectorSelect.addEventListener('change', () => {
+    const v = el.inspectProjectorSelect.value;
+    el.projPreviewLabel.textContent = v === 'all' ? 'HDMI OUTPUTS (ALL TILED)' : `HDMI OUTPUT — PROJECTOR P${v}`;
+  });
+
+  el.maskProjectorSelect.addEventListener('change', () => {
+    el.maskEditorLabel.textContent = `PROJECTOR P${el.maskProjectorSelect.value} MASK EDITOR (PAINT KEEP-OUT ZONES)`;
+    renderMaskEditor();
+  });
+
+  rebuildProjectorControls();
 
   /* ---- Build UI Preset & Palette Grids ---- */
   function buildPresetButtons() {
@@ -243,16 +419,12 @@ function initControlDeck() {
 
   function selectVisual(id) {
     visuals.state.visualId = id;
-    el.presetGrid.querySelectorAll('.preset-btn').forEach(b => {
-      b.classList.toggle('selected', b.dataset.id === id);
-    });
+    el.presetGrid.querySelectorAll('.preset-btn').forEach(b => b.classList.toggle('selected', b.dataset.id === id));
   }
 
   function selectPalette(id) {
     visuals.state.paletteId = id;
-    el.paletteGrid.querySelectorAll('.palette-btn').forEach(b => {
-      b.classList.toggle('selected', b.dataset.id === id);
-    });
+    el.paletteGrid.querySelectorAll('.palette-btn').forEach(b => b.classList.toggle('selected', b.dataset.id === id));
   }
 
   buildPresetButtons();
@@ -267,35 +439,24 @@ function initControlDeck() {
         p.style.display = p.id === `tab-${activeTab}` ? 'block' : 'none';
       });
       if (activeTab === 'surfaces') renderMaskEditor();
-      if (activeTab === 'camera' && currentMap) renderUvHeatmap(currentMap);
+      if (activeTab === 'camera' && currentRig) renderOverlapHeatmap(currentRig);
     });
   });
 
-  /* ---- Open HDMI Projector Window ---- */
-  el.openProjectorBtn.addEventListener('click', () => {
-    const url = new URL(window.location.href);
-    url.searchParams.set('mode', 'projector');
-    window.open(url.toString(), 'lumamap-projector', 'width=1280,height=720,menubar=no,toolbar=no');
-  });
-
-  /* ---- Camera Source Switcher (Simulator vs GoPro/Webcam) ---- */
+  /* ---- Camera Source Switcher ---- */
   el.cameraSourceSelect.addEventListener('change', async () => {
-    const val = el.cameraSourceSelect.value;
-    if (val === 'webcam') {
+    if (el.cameraSourceSelect.value === 'webcam') {
       await startWebcam();
     } else {
       stopWebcam();
       cameraMode = 'simulator';
       el.webcamDeviceSelect.style.display = 'none';
-      el.roomPreviewLabel.textContent = '3D RAVE ROOM (GOPRO VIEW)';
-      el.roomPreviewBadge.textContent = 'SIMULATOR';
+      el.roomPreviewLabel.textContent = '3D RAVE STAGE (GOPRO VIEW)';
     }
   });
 
   el.webcamDeviceSelect.addEventListener('change', async () => {
-    if (cameraMode === 'webcam') {
-      await startWebcam(el.webcamDeviceSelect.value);
-    }
+    if (cameraMode === 'webcam') await startWebcam(el.webcamDeviceSelect.value);
   });
 
   async function startWebcam(deviceId = null) {
@@ -312,7 +473,6 @@ function initControlDeck() {
       await el.webcamVideo.play();
       cameraMode = 'webcam';
 
-      // Populate device list (shows GoPro Webcam, MacBook FaceTime Cam, HDMI Capture Card)
       const devices = await navigator.mediaDevices.enumerateDevices();
       const cams = devices.filter(d => d.kind === 'videoinput');
       el.webcamDeviceSelect.innerHTML = '';
@@ -324,9 +484,7 @@ function initControlDeck() {
         el.webcamDeviceSelect.appendChild(opt);
       });
       el.webcamDeviceSelect.style.display = cams.length > 0 ? 'inline-block' : 'none';
-
       el.roomPreviewLabel.textContent = 'LIVE GOPRO / WEBCAM FEED';
-      el.roomPreviewBadge.textContent = 'CAMERA LIVE';
       el.camResBadge.textContent = `${el.webcamVideo.videoWidth || 1280}×${el.webcamVideo.videoHeight || 720}`;
     } catch (err) {
       alert(`Could not access webcam/GoPro: ${err.message}\n\nFalling back to Simulated 3D Room.`);
@@ -342,105 +500,119 @@ function initControlDeck() {
     }
   }
 
-  /* ---- Complementary Gray-Code Auto-Scan ---- */
-  el.scanSpaceBtn.addEventListener('click', () => runAutoScan());
+  /* ---- Sequential Multi-Projector Gray-Code Auto-Scan ---- */
+  el.scanSpaceBtn.addEventListener('click', () => runMultiProjectorScan());
 
-  async function runAutoScan() {
+  async function runMultiProjectorScan() {
     if (isScanning) return;
     isScanning = true;
     el.scanSpaceBtn.disabled = true;
     el.scanOverlayLive.classList.add('active');
-    el.scanOverlayTitle.textContent = cameraMode === 'webcam'
-      ? 'Scanning Space via GoPro + Projector...'
-      : 'Running Structured-Light Scan on 3D Rave Room...';
 
-    const bitsX = 7; // 128 cols
-    const bitsY = 6; // 64 rows
+    const bitsX = 7;
+    const bitsY = 6;
     const sequence = buildScanSequence(bitsX, bitsY);
-    const holdMs = cameraMode === 'simulator' ? 45 : parseInt(el.scanSpeedSelect.value, 10);
+    const holdMs = cameraMode === 'simulator' ? 28 : parseInt(el.scanSpeedSelect.value, 10);
     const contrastThreshold = parseInt(el.contrastThreshSlider.value, 10);
+    const totalSteps = sequence.length * projectorCount;
 
-    const capturedFrames = [];
+    const decodedMaps = [];
+    let stepDone = 0;
 
-    for (let i = 0; i < sequence.length; i++) {
-      const pattern = sequence[i];
-      const pct = Math.round(((i + 1) / sequence.length) * 100);
-      el.scanProgressFill.style.width = `${pct}%`;
-      el.scanOverlayStep.textContent = `Pattern ${i + 1}/${sequence.length}: ${pattern.label}`;
+    for (let pId = 1; pId <= projectorCount; pId++) {
+      el.scanOverlayTitle.textContent = `Scanning Projector P${pId} of ${projectorCount} (Others Blacked Out)...`;
+      const capturedFrames = [];
 
-      // 1. Project pattern onto local preview AND synced HDMI projector window
-      drawPattern(scanPatternCtx, scanPatternCanvas.width, scanPatternCanvas.height, pattern, bitsX, bitsY);
-      projPrevCtx.drawImage(scanPatternCanvas, 0, 0, el.projectorPreviewCanvas.width, el.projectorPreviewCanvas.height);
+      for (let i = 0; i < sequence.length; i++) {
+        const pattern = sequence[i];
+        stepDone++;
+        const pct = Math.round((stepDone / totalSteps) * 100);
+        el.scanProgressFill.style.width = `${pct}%`;
+        el.scanOverlayStep.textContent = `P${pId} — Pattern ${i + 1}/${sequence.length}: ${pattern.label}`;
 
-      if (channel && projectorConnected) {
-        const seqId = i + 1;
-        await new Promise((resolve) => {
-          const timer = setTimeout(resolve, 120);
-          pendingPatternAck = (ackId) => {
-            if (ackId === seqId) {
-              clearTimeout(timer);
-              pendingPatternAck = null;
-              resolve();
-            }
-          };
-          channel.postMessage({ type: 'scan-pattern', pattern, bitsX, bitsY, seqId });
-        });
+        drawPattern(scanPatternCtx, scanPatternCanvas.width, scanPatternCanvas.height, pattern, bitsX, bitsY);
+
+        // Preview active pattern on tiled projector preview
+        const simCanvases = [];
+        for (let k = 1; k <= projectorCount; k++) {
+          simCanvases.push(k === pId ? scanPatternCanvas : blankCanvas);
+        }
+        const wallPreview = visuals.composeVideoWall(simCanvases, 'auto', true);
+        projPrevCtx.drawImage(wallPreview, 0, 0, el.projectorPreviewCanvas.width, el.projectorPreviewCanvas.height);
+
+        // Broadcast scan pattern to live HDMI projector windows / 4K video-wall
+        if (channel && (connectedProjectors.has(pId) || wallWindowConnected)) {
+          const seqId = stepDone;
+          await new Promise((resolve) => {
+            const timer = setTimeout(resolve, 130);
+            pendingPatternAck = (ackId) => {
+              if (ackId === seqId) {
+                clearTimeout(timer);
+                pendingPatternAck = null;
+                resolve();
+              }
+            };
+            channel.postMessage({ type: 'scan-pattern', targetProjector: pId, pattern, bitsX, bitsY, seqId });
+          });
+        }
+
+        await sleep(holdMs);
+
+        // Capture single-GoPro camera frame
+        let imgData;
+        if (cameraMode === 'simulator') {
+          const sim = simulator.renderCameraView(simCanvases, true);
+          imgData = sim.imageData;
+          roomCtx.drawImage(sim.canvas, 0, 0, el.roomPreviewCanvas.width, el.roomPreviewCanvas.height);
+        } else {
+          camCaptureCtx.drawImage(el.webcamVideo, 0, 0, camCaptureCanvas.width, camCaptureCanvas.height);
+          imgData = camCaptureCtx.getImageData(0, 0, camCaptureCanvas.width, camCaptureCanvas.height);
+          roomCtx.drawImage(camCaptureCanvas, 0, 0, el.roomPreviewCanvas.width, el.roomPreviewCanvas.height);
+        }
+
+        capturedFrames.push({ pattern, luma: extractLuma(imgData) });
       }
 
-      // 2. Wait for projector + GoPro exposure pipeline to settle
-      await sleep(holdMs);
-
-      // 3. Capture camera frame
-      let imgData;
-      if (cameraMode === 'simulator') {
-        const sim = simulator.renderCameraView(scanPatternCanvas, true);
-        imgData = sim.imageData;
-        roomCtx.drawImage(sim.canvas, 0, 0, el.roomPreviewCanvas.width, el.roomPreviewCanvas.height);
-      } else {
-        camCaptureCtx.drawImage(el.webcamVideo, 0, 0, camCaptureCanvas.width, camCaptureCanvas.height);
-        imgData = camCaptureCtx.getImageData(0, 0, camCaptureCanvas.width, camCaptureCanvas.height);
-        roomCtx.drawImage(camCaptureCanvas, 0, 0, el.roomPreviewCanvas.width, el.roomPreviewCanvas.height);
-      }
-
-      capturedFrames.push({ pattern, luma: extractLuma(imgData) });
+      const mapP = decodeStructuredLight({
+        frames: capturedFrames,
+        camW: camCaptureCanvas.width,
+        camH: camCaptureCanvas.height,
+        bitsX,
+        bitsY,
+        projMapW: 320,
+        projMapH: 180,
+        contrastThreshold,
+        projectorId: pId
+      });
+      decodedMaps.push(mapP);
     }
 
-    el.scanOverlayTitle.textContent = 'Decoding 3D Geometry & Segmenting Surfaces...';
-    el.scanOverlayStep.textContent = 'Computing projector UV map & architectural edges';
+    el.scanOverlayTitle.textContent = 'Merging Multi-Projector Space & Computing Edge-Blending...';
+    el.scanOverlayStep.textContent = 'Calculating gamma-corrected overlap feathering across projectors';
     await sleep(40);
 
-    // 4. Decode Gray codes -> Projector UV map + Auto-segmented surfaces + Edges
-    currentMap = decodeStructuredLight({
-      frames: capturedFrames,
-      camW: camCaptureCanvas.width,
-      camH: camCaptureCanvas.height,
-      bitsX,
-      bitsY,
-      projMapW: 320,
-      projMapH: 180,
-      contrastThreshold
-    });
-
-    visuals.setMap(currentMap);
-    renderUvHeatmap(currentMap);
+    currentRig = buildMultiProjectorRig(decodedMaps, { edgeBlendEnabled: true, blendGamma: 2.1 });
+    visuals.setRig(currentRig);
+    renderOverlapHeatmap(currentRig);
     renderSurfacesList();
     renderMaskEditor();
 
-    // Update UI badges
     el.scanStatusDot.classList.add('live');
-    el.scanStatusText.textContent = `Mapped: ${currentMap.surfaces.length} Zones (${currentMap.coveragePct}%)`;
-    el.coverageBadge.textContent = `${currentMap.coveragePct}% COVERAGE • ${currentMap.surfaces.length} ZONES`;
-    el.liveTipText.innerHTML = `Space mapped! Found <strong>${currentMap.surfaces.length} distinct surfaces</strong>. Visuals are now locked to every detected wall, booth &amp; edge.`;
+    el.scanStatusText.textContent = `${currentRig.projectorCount}P Mapped • ${currentRig.totalCoveragePct}% Room (${currentRig.overlapPct}% Blend)`;
+    el.coverageBadge.textContent = `${currentRig.totalCoveragePct}% COVERAGE • ${currentRig.overlapPct}% OVERLAP`;
+    el.liveTipText.innerHTML = projectorCount > 1
+      ? `Mapped <strong>${projectorCount} projectors</strong> across <strong>${currentRig.totalCoveragePct}%</strong> of the room (${currentRig.overlapPct}% overlap auto-blended). Toggle <strong>Auto Edge-Blend</strong> above to see the seam feathering live!`
+      : `Mapped <strong>1 projector</strong> (${currentRig.surfaces.length} zones). Switch to 2–4 projectors above anytime to test multi-projector blending.`;
 
     el.scanOverlayLive.classList.remove('active');
     el.scanSpaceBtn.disabled = false;
     isScanning = false;
   }
 
-  /* ---- Render UV Heatmap + Detected Edges ---- */
-  function renderUvHeatmap(map) {
-    const w = map.camW;
-    const h = map.camH;
+  /* ---- Render Multi-Projector Coverage & Overlap Heatmap ---- */
+  function renderOverlapHeatmap(rig) {
+    const w = rig.camW;
+    const h = rig.camH;
     const tmp = document.createElement('canvas');
     tmp.width = w;
     tmp.height = h;
@@ -448,17 +620,33 @@ function initControlDeck() {
     const img = tctx.createImageData(w, h);
     const d = img.data;
 
+    const pCols = [
+      [34, 211, 238],  // P1 Cyan
+      [245, 158, 11],  // P2 Amber
+      [16, 185, 129],  // P3 Emerald
+      [244, 63, 94]    // P4 Rose
+    ];
+
     for (let i = 0, p = 0; i < w * h; i++, p += 4) {
-      if (!map.camValid[i]) {
-        const bg = map.whiteLuma[i] * 0.25;
+      const cnt = rig.camOverlapCount[i];
+      const edge = rig.camCombinedEdges[i];
+      if (cnt === 0) {
+        const bg = rig.camCombinedLuma[i] * 0.22;
         d[p] = bg; d[p + 1] = bg; d[p + 2] = bg; d[p + 3] = 255;
+      } else if (cnt > 1) {
+        // Overlap seam highlighted bright crisp white/ice so you can immediately verify auto-blend zone
+        d[p] = Math.min(255, 225 + edge * 0.3);
+        d[p + 1] = Math.min(255, 240 + edge * 0.2);
+        d[p + 2] = 255;
+        d[p + 3] = 255;
       } else {
-        const u = map.camProjX[i];
-        const v = map.camProjY[i];
-        const edge = map.camEdges[i];
-        d[p] = Math.min(255, Math.floor(u * 220) + edge * 0.65);
-        d[p + 1] = Math.min(255, Math.floor((1 - v) * 200) + edge * 0.8);
-        d[p + 2] = Math.min(255, Math.floor(v * 235) + edge * 0.9);
+        let col = pCols[0];
+        for (let k = 0; k < rig.projectors.length; k++) {
+          if (rig.projectors[k].camValid[i]) { col = pCols[k % pCols.length]; break; }
+        }
+        d[p] = Math.min(255, col[0] * 0.72 + edge * 0.55);
+        d[p + 1] = Math.min(255, col[1] * 0.72 + edge * 0.55);
+        d[p + 2] = Math.min(255, col[2] * 0.72 + edge * 0.55);
         d[p + 3] = 255;
       }
     }
@@ -466,32 +654,37 @@ function initControlDeck() {
     uvCtx.drawImage(tmp, 0, 0, el.uvHeatmapCanvas.width, el.uvHeatmapCanvas.height);
   }
 
-  /* ---- Surface Zone Cards & Mask Brush Editor ---- */
+  /* ---- Surfaces List & Per-Projector Keep-Out Mask Editor ---- */
   function renderSurfacesList() {
-    if (!currentMap || currentMap.surfaces.length === 0) {
-      el.surfacesList.innerHTML = '<div class="hint-text">No distinct surfaces detected. Try lowering Contrast Threshold and re-scanning.</div>';
+    if (!currentRig || currentRig.surfaces.length === 0) {
+      el.surfacesList.innerHTML = '<div class="hint-text">No distinct surfaces detected yet.</div>';
       return;
     }
 
     el.surfacesList.innerHTML = '';
-    for (const s of currentMap.surfaces) {
+    for (const s of currentRig.surfaces) {
       const card = document.createElement('div');
       card.className = 'surface-card' + (s.enabled ? '' : ' disabled');
       card.innerHTML = `
         <div class="surface-card-top">
-          <span class="surface-name">#${s.id} ${s.name}</span>
+          <span class="surface-name">P${s.projectorId} • ${s.name}</span>
           <span class="surface-role">${s.role}</span>
         </div>
-        <div class="hint-text">${s.enabled ? 'Active — Click to mute zone' : 'Muted — Click to enable'}</div>
+        <div class="hint-text">${s.enabled ? 'Active — Click to mute' : 'Muted — Click to enable'}</div>
       `;
       card.addEventListener('click', () => {
         s.enabled = !s.enabled;
-        visuals.rebuildMasks();
         renderSurfacesList();
         renderMaskEditor();
       });
       el.surfacesList.appendChild(card);
     }
+  }
+
+  function getSelectedMaskMap() {
+    if (!currentRig) return null;
+    const idx = Math.max(0, parseInt(el.maskProjectorSelect.value, 10) - 1);
+    return currentRig.projectors[idx] || currentRig.projectors[0];
   }
 
   function renderMaskEditor() {
@@ -500,16 +693,17 @@ function initControlDeck() {
     maskEdCtx.fillStyle = '#07090D';
     maskEdCtx.fillRect(0, 0, w, h);
 
-    if (!currentMap) {
+    const pMap = getSelectedMaskMap();
+    if (!pMap) {
       maskEdCtx.fillStyle = '#8B98AB';
       maskEdCtx.font = '14px system-ui, sans-serif';
       maskEdCtx.textAlign = 'center';
-      maskEdCtx.fillText('Run Scan Space first to inspect & paint projector masks.', w / 2, h / 2);
+      maskEdCtx.fillText('Run Scan All Projectors first to inspect & paint projector keep-out masks.', w / 2, h / 2);
       return;
     }
 
-    const mw = currentMap.projMapW;
-    const mh = currentMap.projMapH;
+    const mw = pMap.projMapW;
+    const mh = pMap.projMapH;
     const tmp = document.createElement('canvas');
     tmp.width = mw;
     tmp.height = mh;
@@ -521,66 +715,52 @@ function initControlDeck() {
       [34, 211, 238], [245, 158, 11], [16, 185, 129], [59, 130, 246],
       [249, 115, 22], [20, 184, 166], [234, 179, 8], [14, 165, 233]
     ];
-    const enabledMap = new Map(currentMap.surfaces.map(s => [s.id, s.enabled]));
+    const enabledMap = new Map(pMap.surfaces.map(s => [s.id, s.enabled]));
 
     for (let i = 0, p = 0; i < mw * mh; i++, p += 4) {
-      if (currentMap.projMask[i]) {
-        // Painted keep-out zone (red hatch look)
-        d[p] = 220; d[p + 1] = 38; d[p + 2] = 38; d[p + 3] = 220;
+      if (pMap.projMask[i]) {
+        d[p] = 220; d[p + 1] = 38; d[p + 2] = 38; d[p + 3] = 225;
         continue;
       }
-      if (!currentMap.projValid[i]) {
+      if (!pMap.projValid[i]) {
         d[p] = 10; d[p + 1] = 13; d[p + 2] = 18; d[p + 3] = 255;
         continue;
       }
-      const sid = currentMap.projSurface[i];
-      const edge = currentMap.projEdge[i];
+      const sid = pMap.projSurface[i];
+      const edge = pMap.projEdge[i];
+      const blend = pMap.projBlend[i] / 255;
       const enabled = sid === 0 ? true : enabledMap.get(sid);
       const col = sid > 0 ? paletteColors[(sid - 1) % paletteColors.length] : [80, 95, 115];
-      const mul = enabled ? 0.52 : 0.14;
-      d[p] = Math.min(255, col[0] * mul + edge * 0.7);
-      d[p + 1] = Math.min(255, col[1] * mul + edge * 0.7);
-      d[p + 2] = Math.min(255, col[2] * mul + edge * 0.7);
+      const mul = (enabled ? 0.52 : 0.14) * (0.45 + blend * 0.55);
+      d[p] = Math.min(255, col[0] * mul + edge * 0.65);
+      d[p + 1] = Math.min(255, col[1] * mul + edge * 0.65);
+      d[p + 2] = Math.min(255, col[2] * mul + edge * 0.65);
       d[p + 3] = 255;
     }
 
     tctx.putImageData(img, 0, 0);
     maskEdCtx.drawImage(tmp, 0, 0, w, h);
-
-    // Draw surface ID labels
-    maskEdCtx.font = '600 12px monospace';
-    maskEdCtx.textAlign = 'center';
-    for (const s of currentMap.surfaces) {
-      const lx = s.projCenter.x * w;
-      const ly = s.projCenter.y * h;
-      maskEdCtx.fillStyle = 'rgba(0,0,0,0.72)';
-      maskEdCtx.fillRect(lx - 42, ly - 10, 84, 18);
-      maskEdCtx.fillStyle = s.enabled ? '#FFFFFF' : '#94A3B8';
-      maskEdCtx.fillText(`#${s.id} ${s.role.toUpperCase()}`, lx, ly + 3);
-    }
   }
 
   function paintMaskAtEvent(e) {
-    if (!currentMap) return;
+    const pMap = getSelectedMaskMap();
+    if (!pMap) return;
     const rect = el.maskEditorCanvas.getBoundingClientRect();
-    const nx = (e.clientX - rect.left) / rect.width;
-    const ny = (e.clientY - rect.top) / rect.height;
-    const cx = Math.floor(nx * currentMap.projMapW);
-    const cy = Math.floor(ny * currentMap.projMapH);
+    const cx = Math.floor(((e.clientX - rect.left) / rect.width) * pMap.projMapW);
+    const cy = Math.floor(((e.clientY - rect.top) / rect.height) * pMap.projMapH);
     const r = parseInt(el.brushSizeSlider.value, 10);
     const val = brushMode === 'mask' ? 1 : 0;
 
     for (let dy = -r; dy <= r; dy++) {
       const py = cy + dy;
-      if (py < 0 || py >= currentMap.projMapH) continue;
+      if (py < 0 || py >= pMap.projMapH) continue;
       for (let dx = -r; dx <= r; dx++) {
         if (dx * dx + dy * dy > r * r) continue;
         const px = cx + dx;
-        if (px < 0 || px >= currentMap.projMapW) continue;
-        currentMap.projMask[py * currentMap.projMapW + px] = val;
+        if (px < 0 || px >= pMap.projMapW) continue;
+        pMap.projMask[py * pMap.projMapW + px] = val;
       }
     }
-    visuals.rebuildMasks();
     renderMaskEditor();
   }
 
@@ -589,9 +769,7 @@ function initControlDeck() {
     el.maskEditorCanvas.setPointerCapture(e.pointerId);
     paintMaskAtEvent(e);
   });
-  el.maskEditorCanvas.addEventListener('pointermove', (e) => {
-    if (isPainting) paintMaskAtEvent(e);
-  });
+  el.maskEditorCanvas.addEventListener('pointermove', (e) => { if (isPainting) paintMaskAtEvent(e); });
   el.maskEditorCanvas.addEventListener('pointerup', () => { isPainting = false; });
 
   el.brushMaskBtn.addEventListener('click', () => {
@@ -607,9 +785,9 @@ function initControlDeck() {
     el.brushModeBadge.textContent = 'BRUSH: RESTORE';
   });
   el.clearMaskBtn.addEventListener('click', () => {
-    if (!currentMap) return;
-    currentMap.projMask.fill(0);
-    visuals.rebuildMasks();
+    const pMap = getSelectedMaskMap();
+    if (!pMap) return;
+    pMap.projMask.fill(0);
     renderMaskEditor();
   });
 
@@ -661,19 +839,14 @@ function initControlDeck() {
     selectVisual('custom_video');
   });
 
-  /* ---- Recommender & Auto-Pilot ---- */
-  el.autoPilotToggle.addEventListener('change', () => {
-    autoPilot = el.autoPilotToggle.checked;
-  });
-
+  /* ---- Recommender, Sliders, Blackout & Export ---- */
+  el.autoPilotToggle.addEventListener('change', () => { autoPilot = el.autoPilotToggle.checked; });
   el.applyRecBtn.addEventListener('click', () => {
-    const rec = audio.recommendation;
-    if (!rec) return;
-    selectVisual(rec.visualId);
-    selectPalette(rec.paletteId);
+    if (!audio.recommendation) return;
+    selectVisual(audio.recommendation.visualId);
+    selectPalette(audio.recommendation.paletteId);
   });
 
-  /* ---- Sliders, Blackout & Export ---- */
   el.blackoutBtn.addEventListener('click', () => toggleBlackout());
   function toggleBlackout() {
     visuals.state.blackout = !visuals.state.blackout;
@@ -688,7 +861,6 @@ function initControlDeck() {
   el.contrastThreshSlider.addEventListener('input', () => {
     el.contrastThreshVal.textContent = el.contrastThreshSlider.value;
   });
-
   el.sliderBrightness.addEventListener('input', () => {
     visuals.state.brightness = parseInt(el.sliderBrightness.value, 10) / 100;
     el.valBrightness.textContent = `${el.sliderBrightness.value}%`;
@@ -706,8 +878,22 @@ function initControlDeck() {
     el.valSpeed.textContent = `${el.sliderSpeed.value}%`;
   });
 
-  el.exportEdgesBtn.addEventListener('click', () => downloadPng(visuals.exportMaskDataUrl('edges'), 'lumamap-edges-1080p.png'));
-  el.exportSurfacesBtn.addEventListener('click', () => downloadPng(visuals.exportMaskDataUrl('surfaces'), 'lumamap-surfaces-1080p.png'));
+  const getExportIdx = () => {
+    const v = el.inspectProjectorSelect.value;
+    return v === 'all' ? 0 : Math.max(0, parseInt(v, 10) - 1);
+  };
+  el.exportEdgesBtn.addEventListener('click', () => {
+    const idx = getExportIdx();
+    downloadPng(visuals.exportMaskDataUrl('edges', idx), `lumamap-P${idx + 1}-edges-1080p.png`);
+  });
+  el.exportSurfacesBtn.addEventListener('click', () => {
+    const idx = getExportIdx();
+    downloadPng(visuals.exportMaskDataUrl('surfaces', idx), `lumamap-P${idx + 1}-mask-1080p.png`);
+  });
+  el.exportBlendBtn.addEventListener('click', () => {
+    const idx = getExportIdx();
+    downloadPng(visuals.exportMaskDataUrl('blend', idx), `lumamap-P${idx + 1}-edgeblend-1080p.png`);
+  });
 
   function downloadPng(dataUrl, filename) {
     const a = document.createElement('a');
@@ -716,36 +902,32 @@ function initControlDeck() {
     a.click();
   }
 
-  /* ---- Keyboard Shortcuts (VJ Workflow) ---- */
+  /* ---- VJ Keyboard Shortcuts ---- */
   window.addEventListener('keydown', (e) => {
     if (e.target.tagName === 'INPUT' || e.target.tagName === 'SELECT') return;
     if (e.code === 'Space') {
       e.preventDefault();
       toggleBlackout();
     } else if (e.key === 's' || e.key === 'S') {
-      runAutoScan();
+      runMultiProjectorScan();
     } else if (e.key >= '1' && e.key <= '8') {
       const preset = VISUAL_PRESETS[parseInt(e.key, 10) - 1];
       if (preset) selectVisual(preset.id);
     }
   });
 
-  /* ---- Main 60 FPS Render Loop ---- */
+  /* ---- Main 60 FPS Render & Multi-Window Broadcast Loop ---- */
   function tick(now) {
     requestAnimationFrame(tick);
 
     const snap = audio.update(now);
-
-    // Update audio meters & BPM indicator
     el.bpmReadout.textContent = `${snap.bpm} BPM`;
     el.beatDot.style.transform = `scale(${1 + snap.beatPulse * 0.7})`;
     el.meterBass.style.width = `${Math.round(snap.bass * 100)}%`;
     el.meterMid.style.width = `${Math.round(snap.mid * 100)}%`;
     el.meterHigh.style.width = `${Math.round(snap.high * 100)}%`;
-
     drawSpectrum(specCtx, el.spectrumCanvas.width, el.spectrumCanvas.height, snap);
 
-    // Update recommendation box & Auto-Pilot
     const rec = snap.recommendation;
     if (rec) {
       const presetObj = VISUAL_PRESETS.find(p => p.id === rec.visualId);
@@ -765,21 +947,40 @@ function initControlDeck() {
 
     if (isScanning) return;
 
-    // Render live projector visual frame
-    const projCanvas = visuals.render(now, snap);
-    projPrevCtx.drawImage(projCanvas, 0, 0, el.projectorPreviewCanvas.width, el.projectorPreviewCanvas.height);
+    // Render all active projectors (`P1..Pn`) in unified room coordinates!
+    const outputs = visuals.renderAll(now, snap);
 
-    // Stream frame to HDMI Projector Window (~30-60fps via ImageBitmap transfer)
-    if (channel && projectorConnected && now - lastBroadcastMs > 20 && typeof createImageBitmap === 'function') {
-      lastBroadcastMs = now;
-      createImageBitmap(projCanvas).then((bitmap) => {
-        channel.postMessage({ type: 'frame', bitmap }, [bitmap]);
-      }).catch(() => {});
+    // Draw local inspector preview (All tiled OR specific P1..P4)
+    const inspectVal = el.inspectProjectorSelect.value;
+    if (inspectVal === 'all') {
+      const tiled = visuals.composeVideoWall(outputs, 'auto', projectorCount > 1);
+      projPrevCtx.drawImage(tiled, 0, 0, el.projectorPreviewCanvas.width, el.projectorPreviewCanvas.height);
+    } else {
+      const idx = Math.min(outputs.length - 1, Math.max(0, parseInt(inspectVal, 10) - 1));
+      projPrevCtx.drawImage(outputs[idx], 0, 0, el.projectorPreviewCanvas.width, el.projectorPreviewCanvas.height);
     }
 
-    // Update live stage / camera view
+    // Stream frames to open HDMI windows &/or 4K Video-Wall window (~40-50fps ImageBitmap transfer)
+    if (channel && (connectedProjectors.size > 0 || wallWindowConnected) && now - lastBroadcastMs > 22 && typeof createImageBitmap === 'function') {
+      lastBroadcastMs = now;
+      for (const pid of connectedProjectors) {
+        const c = outputs[pid - 1];
+        if (!c) continue;
+        createImageBitmap(c).then((bitmap) => {
+          channel.postMessage({ type: 'frame-projector', projectorId: pid, bitmap }, [bitmap]);
+        }).catch(() => {});
+      }
+      if (wallWindowConnected) {
+        const wallC = visuals.composeVideoWall(outputs, wallWindowLayout, false);
+        createImageBitmap(wallC).then((bitmap) => {
+          channel.postMessage({ type: 'frame-wall', bitmap }, [bitmap]);
+        }).catch(() => {});
+      }
+    }
+
+    // Update live 3D Stage / GoPro Camera view
     if (cameraMode === 'simulator') {
-      const sim = simulator.renderCameraView(projCanvas, false);
+      const sim = simulator.renderCameraView(outputs, false);
       if (activeTab === 'live') {
         roomCtx.drawImage(sim.canvas, 0, 0, el.roomPreviewCanvas.width, el.roomPreviewCanvas.height);
       } else if (activeTab === 'camera') {
@@ -796,10 +997,9 @@ function initControlDeck() {
 
   requestAnimationFrame(tick);
 
-  // Auto-run a quick initial scan on the simulated 3D room after 500ms so the user sees it alive immediately
   setTimeout(() => {
-    if (!currentMap && cameraMode === 'simulator') {
-      runAutoScan();
+    if (!currentRig && cameraMode === 'simulator') {
+      runMultiProjectorScan();
     }
   }, 450);
 }
@@ -807,11 +1007,7 @@ function initControlDeck() {
 function drawSpectrum(ctx, w, h, snap) {
   ctx.fillStyle = '#0f1218';
   ctx.fillRect(0, 0, w, h);
-
-  const bars = 40;
-  const gap = 2;
-  const bw = (w - gap * (bars - 1)) / bars;
-
+  const bars = 40, gap = 2, bw = (w - gap * (bars - 1)) / bars;
   for (let i = 0; i < bars; i++) {
     let v = 0;
     if (snap.freqData && snap.mode !== 'idle') {
@@ -826,6 +1022,4 @@ function drawSpectrum(ctx, w, h, snap) {
   }
 }
 
-function sleep(ms) {
-  return new Promise(r => setTimeout(r, ms));
-}
+function sleep(ms) { return new Promise(r => setTimeout(r, ms)); }
