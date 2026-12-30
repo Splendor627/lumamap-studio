@@ -45,9 +45,10 @@
           <option value="4">4 Projectors (Full Stage)</option>
         </select>
 
-        <select id="cameraSourceSelect" title="Select Camera Input">
-          <option value="simulator">Camera: Simulated 3D Room</option>
-          <option value="webcam">Camera: GoPro / Mac Webcam</option>
+        <select id="cameraSourceSelect" title="Select Camera Input or 3D Simulator Venue">
+          <option value="sim_warehouse" selected>Sim: Your Warehouse Cube-in-a-Cube</option>
+          <option value="sim_stage">Sim: Wide Rave DJ Stage</option>
+          <option value="webcam">Live Camera: GoPro / Mac Webcam</option>
         </select>
 
         <button id="scanSpaceBtn" class="btn-primary" title="Sequentially scan all active projectors with one GoPro (Shortcut: S)">
@@ -267,10 +268,41 @@
             </div>
           </div>
 
+          <!-- Stone Monolith 4-Act Story Cues -->
+          <div class="section-block" id="monolithCueBlock">
+            <div class="section-head">
+              <span class="section-label">Stone Monolith — Live Story Cues (Q/W/E/R)</span>
+              <label class="toggle-label">
+                <input type="checkbox" id="monolithAutoToggle" checked />
+                Auto-Story
+              </label>
+            </div>
+            <div class="preset-grid" id="monolithActButtons">
+              <button class="preset-btn selected" data-act="space"><span class="p-title">1. Space Flight</span><span class="p-tag">Key Q • Orbit</span></button>
+              <button class="preset-btn" data-act="reentry"><span class="p-title">2. Reentry Fall</span><span class="p-tag">Key W • Plasma</span></button>
+              <button class="preset-btn" data-act="impact"><span class="p-title">3. Ground SLAM!</span><span class="p-tag">Key E • Drop Cue</span></button>
+              <button class="preset-btn" data-act="cracked"><span class="p-title">4. Crack &amp; Light</span><span class="p-tag">Key R • White Bleed</span></button>
+            </div>
+            <div class="sliders-grid" style="margin-top:4px;">
+              <label class="slider-field">
+                <span class="slider-field-top"><span>Cube Corner X</span><span id="valCornerX">50%</span></span>
+                <input type="range" id="sliderCornerX" min="25" max="75" value="50" />
+              </label>
+              <label class="slider-field">
+                <span class="slider-field-top"><span>Cube Roof Y</span><span id="valCubeTopY">34%</span></span>
+                <input type="range" id="sliderCubeTopY" min="10" max="60" value="34" />
+              </label>
+              <label class="slider-field" style="grid-column: span 2;">
+                <span class="slider-field-top"><span>Fracture Crack Width / White Bleed</span><span id="valCrackOpen">78%</span></span>
+                <input type="range" id="sliderCrackOpen" min="20" max="100" value="78" />
+              </label>
+            </div>
+          </div>
+
           <!-- Visual Picker -->
           <div class="section-block">
             <div class="section-head">
-              <span class="section-label">3. Visual Presets (Keys 1–8)</span>
+              <span class="section-label">3. Visual Presets (Keys 1–9)</span>
               <button id="loadVideoBtn" style="padding:3px 8px;font-size:11px;">+ Load MP4 Loop</button>
               <input type="file" id="videoFileInput" accept="video/mp4,video/webm,video/quicktime" class="hidden-input" />
             </div>

@@ -135,7 +135,7 @@ function initProjectorWindow() {
    ========================================================================== */
 function initControlDeck() {
   let projectorCount = 2; // Default 2 overlapping projectors so users immediately see multi-projector blending!
-  const simulator = new RoomSimulator(320, 180, projectorCount);
+  const simulator = new RoomSimulator(320, 180, projectorCount, 'warehouse_cube');
   const audio = new AudioEngine();
   const visuals = new VisualEngine(320, 180, 640, 360);
   visuals.setProjectorCount(projectorCount);
@@ -225,6 +225,16 @@ function initControlDeck() {
     recReasonText: document.getElementById('recReasonText'),
     recTargetLabel: document.getElementById('recTargetLabel'),
     applyRecBtn: document.getElementById('applyRecBtn'),
+
+    monolithCueBlock: document.getElementById('monolithCueBlock'),
+    monolithAutoToggle: document.getElementById('monolithAutoToggle'),
+    monolithActButtons: document.getElementById('monolithActButtons'),
+    sliderCornerX: document.getElementById('sliderCornerX'),
+    sliderCubeTopY: document.getElementById('sliderCubeTopY'),
+    sliderCrackOpen: document.getElementById('sliderCrackOpen'),
+    valCornerX: document.getElementById('valCornerX'),
+    valCubeTopY: document.getElementById('valCubeTopY'),
+    valCrackOpen: document.getElementById('valCrackOpen'),
 
     presetGrid: document.getElementById('presetGrid'),
     paletteGrid: document.getElementById('paletteGrid'),
@@ -420,7 +430,44 @@ function initControlDeck() {
   function selectVisual(id) {
     visuals.state.visualId = id;
     el.presetGrid.querySelectorAll('.preset-btn').forEach(b => b.classList.toggle('selected', b.dataset.id === id));
+    if (el.monolithCueBlock) {
+      el.monolithCueBlock.style.display = id === 'stone_monolith' ? 'flex' : 'none';
+    }
   }
+
+  function triggerMonolithAct(actId) {
+    visuals.monolith.setAct(actId);
+    if (visuals.state.visualId !== 'stone_monolith') selectVisual('stone_monolith');
+    syncMonolithActButtons();
+  }
+
+  function syncMonolithActButtons() {
+    if (!el.monolithActButtons) return;
+    el.monolithActButtons.querySelectorAll('button').forEach(b => {
+      b.classList.toggle('selected', b.dataset.act === visuals.monolith.act);
+    });
+  }
+
+  if (el.monolithActButtons) {
+    el.monolithActButtons.querySelectorAll('button').forEach(btn => {
+      btn.addEventListener('click', () => triggerMonolithAct(btn.dataset.act));
+    });
+  }
+  el.monolithAutoToggle?.addEventListener('change', () => {
+    visuals.monolith.autoStory = el.monolithAutoToggle.checked;
+  });
+  el.sliderCornerX?.addEventListener('input', () => {
+    visuals.monolith.cornerX = parseInt(el.sliderCornerX.value, 10) / 100;
+    el.valCornerX.textContent = `${el.sliderCornerX.value}%`;
+  });
+  el.sliderCubeTopY?.addEventListener('input', () => {
+    visuals.monolith.cubeTopY = parseInt(el.sliderCubeTopY.value, 10) / 100;
+    el.valCubeTopY.textContent = `${el.sliderCubeTopY.value}%`;
+  });
+  el.sliderCrackOpen?.addEventListener('input', () => {
+    visuals.monolith.crackOpenness = parseInt(el.sliderCrackOpen.value, 10) / 100;
+    el.valCrackOpen.textContent = `${el.sliderCrackOpen.value}%`;
+  });
 
   function selectPalette(id) {
     visuals.state.paletteId = id;
@@ -429,6 +476,7 @@ function initControlDeck() {
 
   buildPresetButtons();
   buildPaletteButtons();
+  el.roomPreviewLabel.textContent = 'WAREHOUSE CUBE-IN-A-CUBE (GOPRO VIEW)';
 
   /* ---- Tabs ---- */
   document.querySelectorAll('.tab-btn').forEach(btn => {
@@ -443,15 +491,21 @@ function initControlDeck() {
     });
   });
 
-  /* ---- Camera Source Switcher ---- */
+  /* ---- Camera Source & Simulator Venue Switcher ---- */
   el.cameraSourceSelect.addEventListener('change', async () => {
-    if (el.cameraSourceSelect.value === 'webcam') {
+    const val = el.cameraSourceSelect.value;
+    if (val === 'webcam') {
       await startWebcam();
     } else {
       stopWebcam();
       cameraMode = 'simulator';
       el.webcamDeviceSelect.style.display = 'none';
-      el.roomPreviewLabel.textContent = '3D RAVE STAGE (GOPRO VIEW)';
+      const scene = val === 'sim_stage' ? 'rave_stage' : 'warehouse_cube';
+      simulator.setSceneType(scene);
+      el.roomPreviewLabel.textContent = scene === 'warehouse_cube'
+        ? 'WAREHOUSE CUBE-IN-A-CUBE (GOPRO VIEW)'
+        : '3D RAVE STAGE (GOPRO VIEW)';
+      runMultiProjectorScan();
     }
   });
 
@@ -910,13 +964,22 @@ function initControlDeck() {
       toggleBlackout();
     } else if (e.key === 's' || e.key === 'S') {
       runMultiProjectorScan();
-    } else if (e.key >= '1' && e.key <= '8') {
+    } else if (e.key === 'q' || e.key === 'Q') {
+      triggerMonolithAct('space');
+    } else if (e.key === 'w' || e.key === 'W') {
+      triggerMonolithAct('reentry');
+    } else if (e.key === 'e' || e.key === 'E') {
+      triggerMonolithAct('impact');
+    } else if (e.key === 'r' || e.key === 'R') {
+      triggerMonolithAct('cracked');
+    } else if (e.key >= '1' && e.key <= '9') {
       const preset = VISUAL_PRESETS[parseInt(e.key, 10) - 1];
       if (preset) selectVisual(preset.id);
     }
   });
 
   /* ---- Main 60 FPS Render & Multi-Window Broadcast Loop ---- */
+  let lastSyncedAct = '';
   function tick(now) {
     requestAnimationFrame(tick);
 
@@ -927,6 +990,11 @@ function initControlDeck() {
     el.meterMid.style.width = `${Math.round(snap.mid * 100)}%`;
     el.meterHigh.style.width = `${Math.round(snap.high * 100)}%`;
     drawSpectrum(specCtx, el.spectrumCanvas.width, el.spectrumCanvas.height, snap);
+
+    if (visuals.monolith.act !== lastSyncedAct) {
+      lastSyncedAct = visuals.monolith.act;
+      syncMonolithActButtons();
+    }
 
     const rec = snap.recommendation;
     if (rec) {

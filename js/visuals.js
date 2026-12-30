@@ -5,6 +5,8 @@
  * projector outputs using each projector's Gray-code correspondence map.
  */
 
+import { StoneMonolithEngine } from './monolith.js';
+
 export const PALETTES = {
   cyber_ice: {
     id: 'cyber_ice',
@@ -57,6 +59,7 @@ export const PALETTES = {
 };
 
 export const VISUAL_PRESETS = [
+  { id: 'stone_monolith', name: 'Stone Monolith', tag: '4-Act Story', desc: 'Cube-in-a-cube flying stone monolith: Space -> Reentry -> Slam -> White Light Cracks' },
   { id: 'neon_edges', name: 'Neon Edge Tracer', tag: 'Geometry', desc: 'Laser-sharp pulses racing along every detected room edge' },
   { id: 'wireframe_scan', name: 'LiDAR Cyber Scan', tag: '3D Sweep', desc: 'Radar scanlines sweeping across all projectors seamlessly' },
   { id: 'bass_panels', name: 'Bass Zone Panels', tag: 'Multi-Zone', desc: 'Independent surface lighting driven by bass, mids & highs' },
@@ -118,15 +121,16 @@ export class VisualEngine {
 
     this.rig = null; // Multi-projector rig object from buildMultiProjectorRig()
     this.projectorCount = 2;
+    this.monolith = new StoneMonolithEngine(roomW, roomH);
 
     this.videoEl = null;
     this.videoReady = false;
 
     this.state = {
-      visualId: 'neon_edges',
+      visualId: 'stone_monolith',
       paletteId: 'cyber_ice',
       brightness: 1.0,
-      edgeIntensity: 0.9,
+      edgeIntensity: 0.7,
       reactivity: 1.0,
       speed: 1.0,
       blackout: false,
@@ -220,6 +224,9 @@ export class VisualEngine {
     rctx.fillRect(0, 0, rw, rh);
 
     switch (this.state.visualId) {
+      case 'stone_monolith':
+        this.monolith.render(rctx, rw, rh, dt * this.state.speed, t, { bass, mid, high, beatPulse: beat, dropFlash: drop });
+        break;
       case 'neon_edges':
         this._drawNeonEdgesBase(rctx, rw, rh, t, pal, bass, mid, high, beat);
         break;
@@ -250,12 +257,13 @@ export class VisualEngine {
 
     const roomPixels = rctx.getImageData(0, 0, rw, rh).data;
 
-    // Animated edge glow color sweep
+    // Animated edge glow color sweep (subtle on Stone Monolith so stone & white cracks stay natural!)
     const edgeMix = Math.sin(t * 1.4) * 0.5 + 0.5;
-    const edgeR = pal.primary[0] * (1 - edgeMix) + pal.accent[0] * edgeMix;
-    const edgeG = pal.primary[1] * (1 - edgeMix) + pal.accent[1] * edgeMix;
-    const edgeB = pal.primary[2] * (1 - edgeMix) + pal.accent[2] * edgeMix;
-    const edgeBoost = this.state.visualId === 'neon_edges' ? 1.25 : 0.78;
+    const isMonolith = this.state.visualId === 'stone_monolith';
+    const edgeR = isMonolith ? 240 : (pal.primary[0] * (1 - edgeMix) + pal.accent[0] * edgeMix);
+    const edgeG = isMonolith ? 245 : (pal.primary[1] * (1 - edgeMix) + pal.accent[1] * edgeMix);
+    const edgeB = isMonolith ? 255 : (pal.primary[2] * (1 - edgeMix) + pal.accent[2] * edgeMix);
+    const edgeBoost = this.state.visualId === 'neon_edges' ? 1.25 : isMonolith ? 0.35 : 0.78;
     const edgeStrength = this.state.edgeIntensity * edgeBoost * (0.55 + beat * 0.45 + high * 0.35);
 
     // 3. Warp Unified Room Space -> Each Projector's Native Perspective + Gamma Edge-Blend!
