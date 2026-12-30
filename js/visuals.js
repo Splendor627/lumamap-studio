@@ -89,6 +89,12 @@ export class VisualEngine {
     this.roomCanvas.height = roomH;
     this.roomCtx = this.roomCanvas.getContext('2d', { willReadFrequently: true });
 
+    // Scratch buffer for global Master FX (Shimmer heat-haze + Shudder seismic shake)
+    this.fxCanvas = document.createElement('canvas');
+    this.fxCanvas.width = roomW;
+    this.fxCanvas.height = roomH;
+    this.fxCtx = this.fxCanvas.getContext('2d');
+
     // Up to 4 independent projector buffers (fast warp buffer + crisp output canvas)
     this.projectorBuffers = [];
     for (let i = 0; i < 4; i++) {
@@ -135,7 +141,9 @@ export class VisualEngine {
       speed: 1.0,
       blackout: false,
       showCalibrationGrid: false,
-      edgeBlend: true
+      edgeBlend: true,
+      shimmer: false,
+      shudder: false
     };
 
     this.phase = 0;
@@ -253,6 +261,49 @@ export class VisualEngine {
         break;
       default:
         this._drawNeonEdgesBase(rctx, rw, rh, t, pal, bass, mid, high, beat);
+    }
+
+    // 2b. Global Master FX (applies regardless of what visual or MP4 is being projected!)
+    if (this.state.shimmer || this.state.shudder) {
+      const fctx = this.fxCtx;
+      fctx.clearRect(0, 0, rw, rh);
+      fctx.drawImage(this.roomCanvas, 0, 0);
+
+      rctx.fillStyle = '#000000';
+      rctx.fillRect(0, 0, rw, rh);
+
+      const nowS = nowMs * 0.001;
+      const shudX = this.state.shudder ? (Math.random() - 0.5) * (9 + bass * 10 + beat * 8) : 0;
+      const shudY = this.state.shudder ? (Math.random() - 0.5) * (7 + bass * 8 + beat * 6) : 0;
+
+      if (this.state.shimmer) {
+        // Horizontal heat-haze / energy simmer waves + subtle vertical scintillation
+        const sliceH = 3;
+        const amp = 2.6 + bass * 2.8 + beat * 2.0;
+        for (let y = 0; y < rh; y += sliceH) {
+          const wave = Math.sin(y * 0.16 + nowS * 22.0) * amp
+                     + Math.cos(y * 0.34 - nowS * 31.0) * (amp * 0.45);
+          rctx.drawImage(this.fxCanvas, 0, y, rw, sliceH, wave + shudX, y + shudY, rw, sliceH);
+        }
+        // Luminous shimmering interference glint overlay
+        rctx.globalCompositeOperation = 'lighter';
+        const glintY = ((nowS * 0.9) % 1) * rh;
+        const gGrad = rctx.createLinearGradient(0, glintY - 22, 0, glintY + 22);
+        gGrad.addColorStop(0, 'rgba(255,255,255,0)');
+        gGrad.addColorStop(0.5, `rgba(235,248,255,${0.12 + high * 0.18 + Math.sin(nowS * 40) * 0.05})`);
+        gGrad.addColorStop(1, 'rgba(255,255,255,0)');
+        rctx.fillStyle = gGrad;
+        rctx.fillRect(0, glintY - 22, rw, 44);
+        rctx.globalCompositeOperation = 'source-over';
+      } else {
+        // Pure seismic Shudder rattle + subtle micro-stutter echo
+        rctx.drawImage(this.fxCanvas, shudX, shudY);
+        rctx.globalCompositeOperation = 'lighter';
+        rctx.globalAlpha = 0.28 + beat * 0.22;
+        rctx.drawImage(this.fxCanvas, -shudX * 0.65, -shudY * 0.65);
+        rctx.globalAlpha = 1;
+        rctx.globalCompositeOperation = 'source-over';
+      }
     }
 
     const roomPixels = rctx.getImageData(0, 0, rw, rh).data;

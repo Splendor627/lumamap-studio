@@ -179,6 +179,8 @@ function initControlDeck() {
     cameraSourceSelect: document.getElementById('cameraSourceSelect'),
     webcamDeviceSelect: document.getElementById('webcamDeviceSelect'),
     scanSpaceBtn: document.getElementById('scanSpaceBtn'),
+    shimmerBtn: document.getElementById('shimmerBtn'),
+    shudderBtn: document.getElementById('shudderBtn'),
     blackoutBtn: document.getElementById('blackoutBtn'),
     alignmentGridToggle: document.getElementById('alignmentGridToggle'),
     scanSpeedSelect: document.getElementById('scanSpeedSelect'),
@@ -901,6 +903,20 @@ function initControlDeck() {
     selectPalette(audio.recommendation.paletteId);
   });
 
+  el.shimmerBtn?.addEventListener('click', () => toggleShimmer());
+  function toggleShimmer() {
+    visuals.state.shimmer = !visuals.state.shimmer;
+    el.shimmerBtn?.classList.toggle('btn-active', visuals.state.shimmer);
+    if (el.shimmerBtn) el.shimmerBtn.textContent = visuals.state.shimmer ? 'SHIMMER ON' : 'SHIMMER (Z)';
+  }
+
+  el.shudderBtn?.addEventListener('click', () => toggleShudder());
+  function toggleShudder() {
+    visuals.state.shudder = !visuals.state.shudder;
+    el.shudderBtn?.classList.toggle('btn-amber', visuals.state.shudder);
+    if (el.shudderBtn) el.shudderBtn.textContent = visuals.state.shudder ? 'SHUDDER ON' : 'SHUDDER (X)';
+  }
+
   el.blackoutBtn.addEventListener('click', () => toggleBlackout());
   function toggleBlackout() {
     visuals.state.blackout = !visuals.state.blackout;
@@ -962,6 +978,10 @@ function initControlDeck() {
     if (e.code === 'Space') {
       e.preventDefault();
       toggleBlackout();
+    } else if (e.key === 'z' || e.key === 'Z') {
+      toggleShimmer();
+    } else if (e.key === 'x' || e.key === 'X') {
+      toggleShudder();
     } else if (e.key === 's' || e.key === 'S') {
       runMultiProjectorScan();
     } else if (e.key === 'q' || e.key === 'Q') {
