@@ -1,0 +1,286 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>LumaMap — Auto-Projection Mapping &amp; Rave Visual Studio</title>
+  <meta name="description" content="Point-and-shoot Gray-code structured-light auto projection mapping studio with GoPro camera support, live BPM visual recommendations, and 60 FPS rave shaders." />
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <!-- Fullscreen HDMI Projector Window Mode (?mode=projector) -->
+  <div id="projectorFullscreen">
+    <canvas id="projectorOutputCanvas" width="1280" height="720"></canvas>
+    <div id="projectorHint" class="projector-hint">
+      Drag this window to your HDMI projector display &bull; Click here or press F for Fullscreen
+    </div>
+  </div>
+
+  <!-- Laptop Control Deck -->
+  <div id="appShell">
+    <header class="topbar">
+      <div class="brand">
+        <div class="brand-mark">LM</div>
+        <div>
+          <h1>LumaMap Studio</h1>
+          <div class="brand-sub">Point-and-Shoot Structured Light &bull; MacBook + GoPro</div>
+        </div>
+      </div>
+
+      <div class="transport-group">
+        <div class="status-chip" id="scanStatusChip">
+          <span class="status-dot" id="scanStatusDot"></span>
+          <span id="scanStatusText">Not Scanned</span>
+        </div>
+
+        <div class="status-chip" id="bpmChip">
+          <span class="status-dot beat" id="beatDot"></span>
+          <span id="bpmReadout">132 BPM</span>
+        </div>
+
+        <select id="cameraSourceSelect" title="Select Camera Input">
+          <option value="simulator">Camera: Simulated 3D Rave Room</option>
+          <option value="webcam">Camera: GoPro / Mac Webcam</option>
+        </select>
+
+        <button id="openProjectorBtn" title="Opens a clean synced window to drag onto your HDMI projector">
+          Open Projector Window
+        </button>
+
+        <button id="scanSpaceBtn" class="btn-primary" title="Project Gray-code patterns and auto-map the room (Shortcut: S)">
+          Scan Space (3s)
+        </button>
+
+        <button id="blackoutBtn" class="btn-danger" title="Instant projector blackout (Shortcut: Space)">
+          BLACKOUT
+        </button>
+      </div>
+    </header>
+
+    <main class="workspace">
+      <!-- Left: Stage Monitor, Camera & Surface Segmentation -->
+      <section class="panel">
+        <div class="panel-header">
+          <div class="tab-strip">
+            <button class="tab-btn active" data-tab="live">Live Stage</button>
+            <button class="tab-btn" data-tab="camera">Camera &amp; Scan</button>
+            <button class="tab-btn" data-tab="surfaces">Surfaces &amp; Mask Brush</button>
+          </div>
+          <div class="inline-controls">
+            <label class="toggle-label" title="Show alignment crosshair grid on the projector output">
+              <input type="checkbox" id="alignmentGridToggle" />
+              Align Grid
+            </label>
+            <select id="scanSpeedSelect" title="Frame hold duration during Gray-code scan">
+              <option value="65">Scan: Fast (65ms — Sim / HDMI)</option>
+              <option value="160" selected>Scan: GoPro USB (160ms)</option>
+              <option value="260">Scan: Safe / High Latency (260ms)</option>
+            </select>
+          </div>
+        </div>
+
+        <div class="stage-body">
+          <!-- TAB 1: LIVE STAGE (Split Preview in Sim Mode, Clean Output in Webcam Mode) -->
+          <div id="tab-live" class="tab-pane">
+            <div class="viewport-grid split" id="liveViewportGrid">
+              <div class="canvas-frame">
+                <canvas id="roomPreviewCanvas" width="640" height="360"></canvas>
+                <div class="canvas-label" id="roomPreviewLabel">3D RAVE ROOM (GOPRO VIEW)</div>
+                <div class="canvas-badge" id="roomPreviewBadge">LIVE PREVIEW</div>
+                <div class="scan-overlay" id="scanOverlayLive">
+                  <strong id="scanOverlayTitle">Scanning Space with Gray-Code Patterns...</strong>
+                  <div class="progress-track"><div class="progress-fill" id="scanProgressFill"></div></div>
+                  <div class="hint-text" id="scanOverlayStep">Initializing projector...</div>
+                </div>
+              </div>
+
+              <div class="canvas-frame">
+                <canvas id="projectorPreviewCanvas" width="640" height="360"></canvas>
+                <div class="canvas-label">HDMI PROJECTOR OUTPUT</div>
+                <div class="canvas-badge" id="projSyncBadge">LOCAL PREVIEW</div>
+              </div>
+            </div>
+
+            <div class="stage-toolbar">
+              <div class="hint-text" id="liveTipText">
+                Click <strong>Scan Space (3s)</strong> to map the room geometry automatically, then start audio to see visuals lock onto every edge &amp; surface.
+              </div>
+              <div class="inline-controls">
+                <button id="exportEdgesBtn">Export Edge Mask (PNG)</button>
+                <button id="exportSurfacesBtn">Export Surface Mask (PNG)</button>
+              </div>
+            </div>
+          </div>
+
+          <!-- TAB 2: CAMERA & SCAN DIAGNOSTICS -->
+          <div id="tab-camera" class="tab-pane" style="display:none;">
+            <div class="viewport-grid split">
+              <div class="canvas-frame">
+                <canvas id="cameraFeedCanvas" width="640" height="360"></canvas>
+                <div class="canvas-label">LIVE CAMERA INPUT</div>
+                <div class="canvas-badge" id="camResBadge">320×180</div>
+              </div>
+              <div class="canvas-frame">
+                <canvas id="uvHeatmapCanvas" width="640" height="360"></canvas>
+                <div class="canvas-label">DECODED PROJECTOR UV &amp; EDGES</div>
+                <div class="canvas-badge" id="coverageBadge">0% COVERAGE</div>
+              </div>
+            </div>
+
+            <div class="stage-toolbar">
+              <div class="inline-controls">
+                <select id="webcamDeviceSelect" style="display:none;"></select>
+                <label class="hint-text">
+                  Contrast Threshold:
+                  <input type="range" id="contrastThreshSlider" min="10" max="60" value="22" style="width:110px;vertical-align:middle;" />
+                  <span id="contrastThreshVal">22</span>
+                </label>
+              </div>
+              <div class="hint-text">
+                Tip: In dark rooms with a GoPro, lower contrast threshold to 14–18. Keep camera &amp; projector still during the 3s scan.
+              </div>
+            </div>
+          </div>
+
+          <!-- TAB 3: SURFACES & MASK BRUSH -->
+          <div id="tab-surfaces" class="tab-pane" style="display:none;">
+            <div class="canvas-frame" style="max-height: 360px;">
+              <canvas id="maskEditorCanvas" width="640" height="360" style="cursor:crosshair;"></canvas>
+              <div class="canvas-label">PROJECTOR MASK EDITOR (PAINT KEEP-OUT ZONES)</div>
+              <div class="canvas-badge" id="brushModeBadge">BRUSH: BLACKOUT MASK</div>
+            </div>
+
+            <div class="stage-toolbar">
+              <div class="inline-controls">
+                <button id="brushMaskBtn" class="btn-active">Paint Keep-Out (Mask)</button>
+                <button id="brushEraseBtn">Restore (Unmask)</button>
+                <button id="clearMaskBtn">Clear All Keep-Outs</button>
+                <label class="hint-text">
+                  Size: <input type="range" id="brushSizeSlider" min="4" max="32" value="12" style="width:90px;vertical-align:middle;" />
+                </label>
+              </div>
+              <div class="hint-text">Paint red keep-out zones to block light from hitting the DJ's eyes or exits.</div>
+            </div>
+
+            <div class="section-label" style="margin-top:4px;">Detected Room Surfaces (Click to Enable/Disable)</div>
+            <div class="surfaces-grid" id="surfacesList">
+              <div class="hint-text">Run <strong>Scan Space</strong> first to auto-detect walls, booth, and speakers.</div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- Right: Audio Engine, Smart Recommender & Visual Deck -->
+      <aside class="panel">
+        <div class="panel-header">
+          <span class="panel-title">Music &amp; Visual Deck</span>
+          <label class="toggle-label">
+            <input type="checkbox" id="autoPilotToggle" />
+            Auto-Pilot
+          </label>
+        </div>
+
+        <div class="deck-body">
+          <!-- Audio Input & Live Spectrum -->
+          <div class="section-block">
+            <div class="section-head">
+              <span class="section-label">1. Live Music Input</span>
+              <span class="hint-text" id="audioStatusLabel">Idle</span>
+            </div>
+
+            <div class="inline-controls">
+              <select id="demoGenreSelect">
+                <option value="techno">Demo: 138 BPM Acid Techno</option>
+                <option value="dnb">Demo: 172 BPM Drum &amp; Bass</option>
+                <option value="house">Demo: 124 BPM Melodic House</option>
+                <option value="dubstep">Demo: 146 BPM Dubstep / Bass</option>
+              </select>
+              <button id="playDemoAudioBtn" class="btn-amber">Play Demo Beat</button>
+              <button id="micAudioBtn" title="Listen to MacBook mic, USB DJ audio interface, or BlackHole">Use Mac Mic / Line-In</button>
+              <button id="loadAudioBtn">Load MP3/WAV</button>
+              <input type="file" id="audioFileInput" accept="audio/*" class="hidden-input" />
+            </div>
+
+            <div class="spectrum-wrap">
+              <canvas id="spectrumCanvas" width="360" height="54"></canvas>
+              <div class="band-meters">
+                <div class="meter-item">
+                  <span>BASS</span>
+                  <div class="meter-bar"><div class="meter-fill bass" id="meterBass"></div></div>
+                </div>
+                <div class="meter-item">
+                  <span>MID</span>
+                  <div class="meter-bar"><div class="meter-fill mid" id="meterMid"></div></div>
+                </div>
+                <div class="meter-item">
+                  <span>HIGH</span>
+                  <div class="meter-bar"><div class="meter-fill high" id="meterHigh"></div></div>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- Smart Music Visual Recommender -->
+          <div class="section-block">
+            <div class="section-head">
+              <span class="section-label">2. Recommended Visual For Track</span>
+            </div>
+            <div class="rec-box">
+              <div class="rec-vibe" id="recVibeText">Ready — Start Audio or Demo Beat</div>
+              <div class="rec-reason" id="recReasonText">LumaMap analyzes BPM, bass punch, and transients to suggest matching visuals.</div>
+              <div class="rec-actions">
+                <span class="hint-text" id="recTargetLabel">Suggested: Neon Edge Tracer</span>
+                <button id="applyRecBtn" class="btn-primary">Apply Recommendation</button>
+              </div>
+            </div>
+          </div>
+
+          <!-- Visual Picker (User Manual Override) -->
+          <div class="section-block">
+            <div class="section-head">
+              <span class="section-label">3. Visual Presets (Keys 1–8)</span>
+              <button id="loadVideoBtn" style="padding:3px 8px;font-size:11px;">+ Load MP4 Loop</button>
+              <input type="file" id="videoFileInput" accept="video/mp4,video/webm,video/quicktime" class="hidden-input" />
+            </div>
+            <div class="preset-grid" id="presetGrid"></div>
+          </div>
+
+          <!-- Color Palettes -->
+          <div class="section-block">
+            <div class="section-label">4. Lighting Color Palette</div>
+            <div class="palette-row" id="paletteGrid"></div>
+          </div>
+
+          <!-- Fine Live Controls -->
+          <div class="section-block">
+            <div class="section-label">5. Live Output Tuning</div>
+            <div class="sliders-grid">
+              <label class="slider-field">
+                <span class="slider-field-top"><span>Brightness</span><span id="valBrightness">100%</span></span>
+                <input type="range" id="sliderBrightness" min="10" max="100" value="100" />
+              </label>
+              <label class="slider-field">
+                <span class="slider-field-top"><span>Edge Glow</span><span id="valEdge">90%</span></span>
+                <input type="range" id="sliderEdge" min="0" max="100" value="90" />
+              </label>
+              <label class="slider-field">
+                <span class="slider-field-top"><span>Audio React</span><span id="valReact">100%</span></span>
+                <input type="range" id="sliderReact" min="0" max="180" value="100" />
+              </label>
+              <label class="slider-field">
+                <span class="slider-field-top"><span>Speed</span><span id="valSpeed">100%</span></span>
+                <input type="range" id="sliderSpeed" min="20" max="220" value="100" />
+              </label>
+            </div>
+          </div>
+        </div>
+      </aside>
+    </main>
+  </div>
+
+  <!-- Hidden video tag for real GoPro / Webcam capture -->
+  <video id="webcamVideo" autoplay playsinline muted style="display:none;"></video>
+
+  <script type="module" src="js/app.js"></script>
+</body>
+</html>
