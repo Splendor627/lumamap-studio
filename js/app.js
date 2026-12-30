@@ -181,6 +181,8 @@ function initControlDeck() {
     scanSpaceBtn: document.getElementById('scanSpaceBtn'),
     shimmerBtn: document.getElementById('shimmerBtn'),
     shudderBtn: document.getElementById('shudderBtn'),
+    freezeBtn: document.getElementById('freezeBtn'),
+    fireBtn: document.getElementById('fireBtn'),
     blackoutBtn: document.getElementById('blackoutBtn'),
     alignmentGridToggle: document.getElementById('alignmentGridToggle'),
     scanSpeedSelect: document.getElementById('scanSpeedSelect'),
@@ -917,6 +919,21 @@ function initControlDeck() {
     if (el.shudderBtn) el.shudderBtn.textContent = visuals.state.shudder ? 'SHUDDER ON' : 'SHUDDER (X)';
   }
 
+  el.freezeBtn?.addEventListener('click', () => toggleFreeze());
+  function toggleFreeze() {
+    visuals.state.freeze = !visuals.state.freeze;
+    if (!visuals.state.freeze) visuals.hasFrozenFrame = false;
+    el.freezeBtn?.classList.toggle('btn-primary', visuals.state.freeze);
+    if (el.freezeBtn) el.freezeBtn.textContent = visuals.state.freeze ? 'FROZEN' : 'FREEZE (C)';
+  }
+
+  el.fireBtn?.addEventListener('click', () => toggleFire());
+  function toggleFire() {
+    visuals.state.fire = !visuals.state.fire;
+    el.fireBtn?.classList.toggle('btn-amber', visuals.state.fire);
+    if (el.fireBtn) el.fireBtn.textContent = visuals.state.fire ? 'FIRE ON' : 'FIRE (V)';
+  }
+
   el.blackoutBtn.addEventListener('click', () => toggleBlackout());
   function toggleBlackout() {
     visuals.state.blackout = !visuals.state.blackout;
@@ -982,6 +999,10 @@ function initControlDeck() {
       toggleShimmer();
     } else if (e.key === 'x' || e.key === 'X') {
       toggleShudder();
+    } else if (e.key === 'c' || e.key === 'C') {
+      toggleFreeze();
+    } else if (e.key === 'v' || e.key === 'V') {
+      toggleFire();
     } else if (e.key === 's' || e.key === 'S') {
       runMultiProjectorScan();
     } else if (e.key === 'q' || e.key === 'Q') {

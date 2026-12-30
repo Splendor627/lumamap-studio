@@ -89,11 +89,26 @@ export class VisualEngine {
     this.roomCanvas.height = roomH;
     this.roomCtx = this.roomCanvas.getContext('2d', { willReadFrequently: true });
 
-    // Scratch buffer for global Master FX (Shimmer heat-haze + Shudder seismic shake)
+    // Scratch buffers for global Master FX (Shimmer, Shudder, Freeze, Fire)
     this.fxCanvas = document.createElement('canvas');
     this.fxCanvas.width = roomW;
     this.fxCanvas.height = roomH;
     this.fxCtx = this.fxCanvas.getContext('2d');
+
+    this.freezeCanvas = document.createElement('canvas');
+    this.freezeCanvas.width = roomW;
+    this.freezeCanvas.height = roomH;
+    this.freezeCtx = this.freezeCanvas.getContext('2d');
+    this.hasFrozenFrame = false;
+
+    this.fireParticles = Array.from({ length: 75 }, () => ({
+      x: Math.random(),
+      y: Math.random(),
+      speed: 0.45 + Math.random() * 1.1,
+      size: 6 + Math.random() * 18,
+      phase: Math.random() * Math.PI * 2,
+      ember: Math.random() < 0.38
+    }));
 
     // Up to 4 independent projector buffers (fast warp buffer + crisp output canvas)
     this.projectorBuffers = [];
@@ -143,7 +158,9 @@ export class VisualEngine {
       showCalibrationGrid: false,
       edgeBlend: true,
       shimmer: false,
-      shudder: false
+      shudder: false,
+      freeze: false,
+      fire: false
     };
 
     this.phase = 0;
@@ -264,6 +281,84 @@ export class VisualEngine {
     }
 
     // 2b. Global Master FX (applies regardless of what visual or MP4 is being projected!)
+    const nowS = nowMs * 0.001;
+
+    // FREEZE: lock current visual frame in place + overlay creeping crystalline ice & glacial frost
+    if (this.state.freeze) {
+      if (!this.hasFrozenFrame) {
+        this.freezeCtx.clearRect(0, 0, rw, rh);
+        this.freezeCtx.drawImage(this.roomCanvas, 0, 0);
+        this.hasFrozenFrame = true;
+      } else {
+        rctx.clearRect(0, 0, rw, rh);
+        rctx.drawImage(this.freezeCanvas, 0, 0);
+      }
+      // Glacial blue-white frost tint & icy crystalline vignette
+      rctx.globalCompositeOperation = 'screen';
+      const iceGrad = rctx.createRadialGradient(rw * 0.5, rh * 0.5, rh * 0.15, rw * 0.5, rh * 0.5, rw * 0.68);
+      iceGrad.addColorStop(0, `rgba(170, 235, 255, ${0.14 + beat * 0.12})`);
+      iceGrad.addColorStop(0.6, `rgba(90, 200, 255, ${0.28 + high * 0.16})`);
+      iceGrad.addColorStop(1, `rgba(220, 248, 255, ${0.52 + beat * 0.2})`);
+      rctx.fillStyle = iceGrad;
+      rctx.fillRect(0, 0, rw, rh);
+
+      // Sharp crystalline frost fractures creeping inward from corners & center
+      rctx.strokeStyle = `rgba(230, 250, 255, ${0.52 + high * 0.35})`;
+      rctx.lineWidth = 1.2;
+      for (let f = 0; f < 10; f++) {
+        const ang = (f / 10) * Math.PI * 2 + 0.3;
+        const ox = rw * 0.5 + Math.cos(ang) * rw * 0.48;
+        const oy = rh * 0.5 + Math.sin(ang) * rh * 0.48;
+        rctx.beginPath();
+        rctx.moveTo(ox, oy);
+        const mx = ox - Math.cos(ang) * (35 + Math.sin(f * 3) * 14);
+        const my = oy - Math.sin(ang) * (25 + Math.cos(f * 2) * 10);
+        rctx.lineTo(mx, my);
+        rctx.lineTo(mx - Math.cos(ang + 0.45) * 22, my - Math.sin(ang + 0.45) * 18);
+        rctx.moveTo(mx, my);
+        rctx.lineTo(mx - Math.cos(ang - 0.45) * 22, my - Math.sin(ang - 0.45) * 18);
+        rctx.stroke();
+      }
+      rctx.globalCompositeOperation = 'source-over';
+    } else {
+      this.hasFrozenFrame = false;
+    }
+
+    // FIRE: audio-reactive roaring flames + molten base glow + rising embers over any visual!
+    if (this.state.fire) {
+      rctx.globalCompositeOperation = 'lighter';
+      const flameH = rh * (0.48 + bass * 0.3 + beat * 0.16);
+      const baseFire = rctx.createLinearGradient(0, rh, 0, rh - flameH);
+      baseFire.addColorStop(0, `rgba(255, 245, 195, ${0.82 + beat * 0.18})`);
+      baseFire.addColorStop(0.25, `rgba(255, 125, 15, ${0.72 + bass * 0.2})`);
+      baseFire.addColorStop(0.65, `rgba(210, 25, 5, ${0.38 + mid * 0.2})`);
+      baseFire.addColorStop(1, 'rgba(0, 0, 0, 0)');
+      rctx.fillStyle = baseFire;
+      rctx.fillRect(0, rh - flameH, rw, flameH);
+
+      for (const fp of this.fireParticles) {
+        const life = (fp.y + nowS * fp.speed * (0.9 + bass * 0.8)) % 1;
+        const px = (fp.x * rw) + Math.sin(nowS * 5.5 + fp.phase + life * 6) * (fp.ember ? 16 : 9);
+        const py = rh * (1.05 - life * (fp.ember ? 1.1 : 0.72 + bass * 0.28));
+        if (fp.ember) {
+          rctx.fillStyle = `rgba(255, ${180 + Math.floor((1 - life) * 75)}, 70, ${(1 - life) * (0.85 + beat * 0.15)})`;
+          rctx.fillRect(px, py, 2.2, 2.2 + bass * 2);
+        } else {
+          const rad = fp.size * (1 - life * 0.65) * (0.85 + bass * 0.55);
+          const fg = rctx.createRadialGradient(px, py, 1, px, py, rad);
+          fg.addColorStop(0, `rgba(255, 240, 160, ${(1 - life) * 0.58})`);
+          fg.addColorStop(0.45, `rgba(255, 95, 10, ${(1 - life) * 0.42})`);
+          fg.addColorStop(1, 'rgba(180, 10, 0, 0)');
+          rctx.fillStyle = fg;
+          rctx.beginPath();
+          rctx.arc(px, py, rad, 0, Math.PI * 2);
+          rctx.fill();
+        }
+      }
+      rctx.globalCompositeOperation = 'source-over';
+    }
+
+    // SHIMMER & SHUDDER: real-time distortion & seismic rattle
     if (this.state.shimmer || this.state.shudder) {
       const fctx = this.fxCtx;
       fctx.clearRect(0, 0, rw, rh);
@@ -272,12 +367,10 @@ export class VisualEngine {
       rctx.fillStyle = '#000000';
       rctx.fillRect(0, 0, rw, rh);
 
-      const nowS = nowMs * 0.001;
       const shudX = this.state.shudder ? (Math.random() - 0.5) * (9 + bass * 10 + beat * 8) : 0;
       const shudY = this.state.shudder ? (Math.random() - 0.5) * (7 + bass * 8 + beat * 6) : 0;
 
       if (this.state.shimmer) {
-        // Horizontal heat-haze / energy simmer waves + subtle vertical scintillation
         const sliceH = 3;
         const amp = 2.6 + bass * 2.8 + beat * 2.0;
         for (let y = 0; y < rh; y += sliceH) {
@@ -285,7 +378,6 @@ export class VisualEngine {
                      + Math.cos(y * 0.34 - nowS * 31.0) * (amp * 0.45);
           rctx.drawImage(this.fxCanvas, 0, y, rw, sliceH, wave + shudX, y + shudY, rw, sliceH);
         }
-        // Luminous shimmering interference glint overlay
         rctx.globalCompositeOperation = 'lighter';
         const glintY = ((nowS * 0.9) % 1) * rh;
         const gGrad = rctx.createLinearGradient(0, glintY - 22, 0, glintY + 22);
@@ -296,7 +388,6 @@ export class VisualEngine {
         rctx.fillRect(0, glintY - 22, rw, 44);
         rctx.globalCompositeOperation = 'source-over';
       } else {
-        // Pure seismic Shudder rattle + subtle micro-stutter echo
         rctx.drawImage(this.fxCanvas, shudX, shudY);
         rctx.globalCompositeOperation = 'lighter';
         rctx.globalAlpha = 0.28 + beat * 0.22;
